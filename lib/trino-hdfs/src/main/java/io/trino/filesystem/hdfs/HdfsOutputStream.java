@@ -15,6 +15,8 @@ package io.trino.filesystem.hdfs;
 
 import io.trino.filesystem.Location;
 import io.trino.filesystem.TrinoOutputStream;
+import io.trino.filesystem.hdfs.audit.HdfsOperationAuditor;
+import io.trino.filesystem.hdfs.audit.HdfsOperationAuditor.OperationAudit;
 import io.trino.hdfs.HdfsContext;
 import io.trino.hdfs.HdfsEnvironment;
 import org.apache.hadoop.fs.FSDataOutputStream;
@@ -24,6 +26,7 @@ import org.apache.hadoop.fs.Path;
 import java.io.IOException;
 
 import static io.trino.filesystem.hdfs.HadoopPaths.hadoopPath;
+import static io.trino.filesystem.hdfs.audit.HdfsOperation.CREATE_FILE;
 import static java.util.Objects.requireNonNull;
 
 class HdfsOutputStream
@@ -33,14 +36,22 @@ class HdfsOutputStream
     private final FSDataOutputStream out;
     private final HdfsEnvironment environment;
     private final HdfsContext context;
+    private final OperationAudit operationAudit;
+    private Throwable writeFailure;
     private boolean closed;
 
     public HdfsOutputStream(Location location, FSDataOutputStream out, HdfsEnvironment environment, HdfsContext context)
+    {
+        this(location, out, environment, context, HdfsOperationAuditor.noop().begin(context, CREATE_FILE, location));
+    }
+
+    public HdfsOutputStream(Location location, FSDataOutputStream out, HdfsEnvironment environment, HdfsContext context, OperationAudit operationAudit)
     {
         this.location = requireNonNull(location, "location is null");
         this.out = requireNonNull(out, "out is null");
         this.environment = requireNonNull(environment, "environment is null");
         this.context = requireNonNull(context, "context is null");
+        this.operationAudit = requireNonNull(operationAudit, "operationAudit is null");
     }
 
     @Override
@@ -49,10 +60,16 @@ class HdfsOutputStream
     {
         ensureOpen();
         // handle Kerberos ticket refresh during long write operations
-        environment.doAs(context.getIdentity(), () -> {
-            out.write(b);
-            return null;
-        });
+        try {
+            environment.doAs(context.getIdentity(), () -> {
+                out.write(b);
+                return null;
+            });
+        }
+        catch (IOException | RuntimeException e) {
+            recordWriteFailure(e);
+            throw e;
+        }
     }
 
     @Override
@@ -61,10 +78,16 @@ class HdfsOutputStream
     {
         ensureOpen();
         // handle Kerberos ticket refresh during long write operations
-        environment.doAs(context.getIdentity(), () -> {
-            out.write(b, off, len);
-            return null;
-        });
+        try {
+            environment.doAs(context.getIdentity(), () -> {
+                out.write(b, off, len);
+                return null;
+            });
+        }
+        catch (IOException | RuntimeException e) {
+            recordWriteFailure(e);
+            throw e;
+        }
     }
 
     @Override
@@ -72,16 +95,36 @@ class HdfsOutputStream
             throws IOException
     {
         ensureOpen();
-        out.flush();
+        try {
+            out.flush();
+        }
+        catch (IOException | RuntimeException e) {
+            recordWriteFailure(e);
+            throw e;
+        }
     }
 
     @Override
     public void close()
             throws IOException
     {
-        if (!closed) {
-            closed = true;
+        if (closed) {
+            return;
+        }
+        closed = true;
+        long bytes = out.getPos();
+        try {
             out.close();
+            if (writeFailure == null) {
+                operationAudit.succeeded(bytes);
+            }
+            else {
+                operationAudit.failed(writeFailure, bytes);
+            }
+        }
+        catch (IOException | RuntimeException e) {
+            operationAudit.failed(e, bytes);
+            throw e;
         }
     }
 
@@ -93,12 +136,20 @@ class HdfsOutputStream
             return;
         }
         closed = true;
-        // close fails if another writer replaced the file, so the file is deleted only after a successful close
-        out.close();
-        // the file is created exclusively when this stream is opened
-        Path file = hadoopPath(location);
-        FileSystem fileSystem = environment.getFileSystem(context, file);
-        environment.doAs(context.getIdentity(), () -> fileSystem.delete(file, false));
+        long bytes = out.getPos();
+        try {
+            // close fails if another writer replaced the file, so the file is deleted only after a successful close
+            out.close();
+            // the file is created exclusively when this stream is opened
+            Path file = hadoopPath(location);
+            FileSystem fileSystem = environment.getFileSystem(context, file);
+            environment.doAs(context.getIdentity(), () -> fileSystem.delete(file, false));
+        }
+        catch (IOException | RuntimeException e) {
+            operationAudit.failed(e, bytes);
+            throw e;
+        }
+        operationAudit.failed(writeFailure == null ? new IOException("File creation aborted") : writeFailure, bytes);
     }
 
     private void ensureOpen()
@@ -106,6 +157,13 @@ class HdfsOutputStream
     {
         if (closed) {
             throw new IOException("Output stream closed: " + location);
+        }
+    }
+
+    private void recordWriteFailure(Throwable failure)
+    {
+        if (writeFailure == null) {
+            writeFailure = requireNonNull(failure, "failure is null");
         }
     }
 }
