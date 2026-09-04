@@ -26,6 +26,7 @@ import io.airlift.log.Logger;
 import io.jsonwebtoken.impl.DefaultJwtBuilder;
 import io.jsonwebtoken.jackson.io.JacksonSerializer;
 import io.trino.cache.EvictableCacheBuilder;
+import io.trino.filesystem.FileSystemContext;
 import io.trino.filesystem.Location;
 import io.trino.filesystem.TrinoFileSystem;
 import io.trino.filesystem.metrics.MeasuredTrinoFileSystem;
@@ -613,7 +614,7 @@ public class TrinoRestCatalog
             log.warn(e, "Failed to delete table data referenced by metadata");
         }
         if (isGcEnabled(metadata)) {
-            deleteTableDirectory(new MeasuredTrinoFileSystem(fileSystemFactory.create(session.getIdentity(), IcebergTableCredentials.forFileIO(table.io())), fileSystemStats), schemaTableName, table.location());
+            deleteTableDirectory(new MeasuredTrinoFileSystem(fileSystemFactory.create(session, IcebergTableCredentials.forFileIO(table.io())), fileSystemStats), schemaTableName, table.location());
         }
     }
 
@@ -1088,7 +1089,7 @@ public class TrinoRestCatalog
     private SessionCatalog.SessionContext convert(ConnectorSession session)
     {
         return switch (sessionType) {
-            case NONE -> new SessionContext(randomUUID().toString(), null, credentials, ImmutableMap.of(), new RestSessionIdentity(session.getIdentity(), fileSystemStats));
+            case NONE -> new SessionContext(randomUUID().toString(), null, credentials, ImmutableMap.of(), new RestSessionIdentity(FileSystemContext.of(session), fileSystemStats));
             case USER -> {
                 String sessionId = format("%s-%s-%s", session.getUser(), session.getQueryId(), session.getSource().orElse("default"));
 
@@ -1115,7 +1116,7 @@ public class TrinoRestCatalog
                         .put(OAuth2Properties.JWT_TOKEN_TYPE, subjectJwt)
                         .buildOrThrow();
 
-                yield new SessionCatalog.SessionContext(sessionId, session.getUser(), credentials, properties, new RestSessionIdentity(session.getIdentity(), fileSystemStats));
+                yield new SessionCatalog.SessionContext(sessionId, session.getUser(), credentials, properties, new RestSessionIdentity(FileSystemContext.of(session), fileSystemStats));
             }
         };
     }

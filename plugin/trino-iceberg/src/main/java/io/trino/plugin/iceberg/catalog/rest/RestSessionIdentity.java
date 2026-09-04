@@ -13,8 +13,8 @@
  */
 package io.trino.plugin.iceberg.catalog.rest;
 
+import io.trino.filesystem.FileSystemContext;
 import io.trino.plugin.base.metrics.ApiCallStats;
-import io.trino.spi.security.ConnectorIdentity;
 
 import static java.util.Objects.requireNonNull;
 
@@ -22,11 +22,11 @@ import static java.util.Objects.requireNonNull;
  * Carried as {@code SessionContext#wrappedIdentity} so that the FileIO created by the REST session catalog
  * can record file system calls into the stats of the {@link TrinoRestCatalog} that issued the request.
  */
-record RestSessionIdentity(ConnectorIdentity identity, ApiCallStats fileSystemStats)
+record RestSessionIdentity(FileSystemContext context, ApiCallStats fileSystemStats)
 {
     RestSessionIdentity
     {
-        requireNonNull(identity, "identity is null");
+        requireNonNull(context, "context is null");
         requireNonNull(fileSystemStats, "fileSystemStats is null");
     }
 }

@@ -13,6 +13,7 @@
  */
 package io.trino.filesystem.metrics;
 
+import io.trino.filesystem.FileSystemContext;
 import io.trino.filesystem.TrinoFileSystem;
 import io.trino.filesystem.TrinoFileSystemFactory;
 import io.trino.plugin.base.metrics.ApiCallStats;
@@ -45,6 +46,12 @@ public class MeasuredTrinoFileSystemFactory
     public TrinoFileSystem create(ConnectorSession session)
     {
         return new MeasuredTrinoFileSystem(delegate.create(session), apiCallStats);
+    }
+
+    @Override
+    public TrinoFileSystem create(FileSystemContext context)
+    {
+        return new MeasuredTrinoFileSystem(delegate.create(context), apiCallStats);
     }
 
     @Override

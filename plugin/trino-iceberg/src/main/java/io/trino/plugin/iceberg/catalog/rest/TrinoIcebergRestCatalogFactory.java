@@ -18,6 +18,7 @@ import com.google.common.collect.Maps;
 import com.google.errorprone.annotations.concurrent.GuardedBy;
 import com.google.inject.Inject;
 import io.trino.cache.EvictableCacheBuilder;
+import io.trino.filesystem.FileSystemContext;
 import io.trino.filesystem.TrinoFileSystem;
 import io.trino.filesystem.metrics.MeasuredTrinoFileSystem;
 import io.trino.plugin.iceberg.IcebergConfig;
@@ -148,7 +149,7 @@ public class TrinoIcebergRestCatalogFactory
                             .build(),
                     (context, config) -> {
                         if (context.wrappedIdentity() instanceof RestSessionIdentity sessionIdentity) {
-                            TrinoFileSystem fileSystem = fileSystemFactory.create(sessionIdentity.identity(), config);
+                            TrinoFileSystem fileSystem = fileSystemFactory.create(sessionIdentity.context(), config);
                             // Keep IcebergRestCatalogFileSystem unwrapped so ForwardingFileIo can set storage credentials
                             if (fileSystem instanceof IcebergRestCatalogFileSystem restFileSystem) {
                                 restFileSystem.measuredWith(sessionIdentity.fileSystemStats());
@@ -158,7 +159,21 @@ public class TrinoIcebergRestCatalogFactory
                             }
                             return fileIoFactory.create(fileSystem, true, config);
                         }
-                        return fileIoFactory.create(fileSystemFactory.create(ConnectorIdentity.ofUser("fake"), config), true, config);
+                        FileSystemContext fileSystemContext;
+                        if (context.wrappedIdentity() instanceof FileSystemContext wrappedContext) {
+                            fileSystemContext = wrappedContext;
+                        }
+                        else if (context.wrappedIdentity() instanceof ConnectorIdentity wrappedIdentity) {
+                            fileSystemContext = FileSystemContext.of(wrappedIdentity);
+                        }
+                        else if (context.wrappedIdentity() == null) {
+                            fileSystemContext = FileSystemContext.of(ConnectorIdentity.ofUser("fake"));
+                        }
+                        else {
+                            throw new IllegalArgumentException(
+                                    "Unsupported wrapped identity: " + context.wrappedIdentity().getClass().getName());
+                        }
+                        return fileIoFactory.create(fileSystemFactory.create(fileSystemContext, config), true, config);
                     });
             try {
                 icebergCatalogInstance.initialize(catalogName.toString(), catalogPropertiesProvider.catalogProperties());

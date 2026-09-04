@@ -2750,7 +2750,7 @@ public class IcebergMetadata
 
     private TrinoFileSystem createFileSystem(ConnectorSession session, IcebergTableCredentials tableCredentials)
     {
-        return new MeasuredTrinoFileSystem(fileSystemFactory.create(session.getIdentity(), tableCredentials), fileSystemStats);
+        return new MeasuredTrinoFileSystem(fileSystemFactory.create(session, tableCredentials), fileSystemStats);
     }
 
     @Override

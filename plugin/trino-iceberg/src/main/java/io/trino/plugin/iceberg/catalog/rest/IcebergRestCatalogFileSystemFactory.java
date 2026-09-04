@@ -20,6 +20,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import com.google.inject.Inject;
 import io.trino.cache.EvictableCacheBuilder;
+import io.trino.filesystem.FileSystemContext;
 import io.trino.filesystem.Location;
 import io.trino.filesystem.TrinoFileSystem;
 import io.trino.filesystem.TrinoFileSystemFactory;
@@ -85,29 +86,11 @@ public class IcebergRestCatalogFileSystemFactory
     @Override
     public TrinoFileSystem create(ConnectorIdentity identity, Map<String, String> fileIoProperties)
     {
-        if (vendedCredentialsEnabled) {
-            return new IcebergRestCatalogFileSystem(new IcebergRestCatalogFileSystemLoader()
-            {
-                @Override
-                public TrinoFileSystem create(Location location)
-                {
-                    if (location.scheme().isEmpty()) {
-                        throw new IllegalArgumentException("Location scheme is empty: " + location);
-                    }
-                    CachedVendedCredentialsProviders cached = uncheckedCacheGet(
-                            vendedCredentialsProvidersCache,
-                            createVendedCredentialsCacheKey(identity, fileIoProperties, this.storageCredentials),
-                            () -> createVendedCredentialsProviders(fileIoProperties, this.storageCredentials));
-
-                    return getTrinoFileSystem(location, identity, cached);
-                }
-            });
-        }
-        return fileSystemFactory.create(identity);
+        return create(FileSystemContext.of(identity), fileIoProperties);
     }
 
     @Override
-    public TrinoFileSystem create(ConnectorIdentity identity, IcebergTableCredentials tableCredentials)
+    public TrinoFileSystem create(FileSystemContext context, Map<String, String> fileIoProperties)
     {
         if (vendedCredentialsEnabled) {
             return new IcebergRestCatalogFileSystem(new IcebergRestCatalogFileSystemLoader()
@@ -120,17 +103,47 @@ public class IcebergRestCatalogFileSystemFactory
                     }
                     CachedVendedCredentialsProviders cached = uncheckedCacheGet(
                             vendedCredentialsProvidersCache,
-                            createVendedCredentialsCacheKey(identity, tableCredentials.fileIoProperties(), tableCredentials.storageCredentials()),
-                            () -> createVendedCredentialsProviders(tableCredentials.fileIoProperties(), tableCredentials.storageCredentials()));
+                            createVendedCredentialsCacheKey(context.identity(), fileIoProperties, this.storageCredentials),
+                            () -> createVendedCredentialsProviders(fileIoProperties, this.storageCredentials));
 
-                    return getTrinoFileSystem(location, identity, cached);
+                    return getTrinoFileSystem(location, context, cached);
                 }
             });
         }
-        return fileSystemFactory.create(identity);
+        return fileSystemFactory.create(context);
     }
 
-    private TrinoFileSystem getTrinoFileSystem(Location location, ConnectorIdentity identity, CachedVendedCredentialsProviders cached)
+    @Override
+    public TrinoFileSystem create(ConnectorIdentity identity, IcebergTableCredentials tableCredentials)
+    {
+        return create(FileSystemContext.of(identity), tableCredentials);
+    }
+
+    @Override
+    public TrinoFileSystem create(FileSystemContext context, IcebergTableCredentials tableCredentials)
+    {
+        if (vendedCredentialsEnabled) {
+            return new IcebergRestCatalogFileSystem(new IcebergRestCatalogFileSystemLoader()
+            {
+                @Override
+                public TrinoFileSystem create(Location location)
+                {
+                    if (location.scheme().isEmpty()) {
+                        throw new IllegalArgumentException("Location scheme is empty: " + location);
+                    }
+                    CachedVendedCredentialsProviders cached = uncheckedCacheGet(
+                            vendedCredentialsProvidersCache,
+                            createVendedCredentialsCacheKey(context.identity(), tableCredentials.fileIoProperties(), tableCredentials.storageCredentials()),
+                            () -> createVendedCredentialsProviders(tableCredentials.fileIoProperties(), tableCredentials.storageCredentials()));
+
+                    return getTrinoFileSystem(location, context, cached);
+                }
+            });
+        }
+        return fileSystemFactory.create(context);
+    }
+
+    private TrinoFileSystem getTrinoFileSystem(Location location, FileSystemContext context, CachedVendedCredentialsProviders cached)
     {
         // Derive the vended credentials provider to use from the location scheme
         VendedCredentialsProvider<? extends VendedCredentials> vendedCredentialsProvider = (switch (location.scheme().get()) {
@@ -139,7 +152,7 @@ public class IcebergRestCatalogFileSystemFactory
             case "abfs", "abfss", "wasb", "wasbs" -> findVendedCredentialsProviderForLocation(cached.azureVendedCredentialsProviders(), location);
             default -> throw new IllegalArgumentException("Unsupported location scheme for vended credentials: " + location);
         }).orElseThrow(() -> new IllegalStateException("Failed to initialize the vended credentials from the provided fileIoProperties"));
-        return fileSystemFactory.create(() -> withExtraCredentials(identity, mergeExtraCredentials(cached.extraCredentials(), vendedCredentialsProvider.getCredentials())));
+        return fileSystemFactory.create(context.withIdentity(() -> withExtraCredentials(context.identity(), mergeExtraCredentials(cached.extraCredentials(), vendedCredentialsProvider.getCredentials()))));
     }
 
     private static Map<String, String> mergeExtraCredentials(Map<String, String> baseExtraCredentials, VendedCredentials vendedCredentials)

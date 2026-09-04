@@ -22,9 +22,14 @@ public interface TrinoFileSystemFactory
 {
     TrinoFileSystem create(ConnectorIdentity identity);
 
+    default TrinoFileSystem create(FileSystemContext context)
+    {
+        return create(context.identitySupplier());
+    }
+
     default TrinoFileSystem create(ConnectorSession session)
     {
-        return create(session.getIdentity());
+        return create(FileSystemContext.of(session));
     }
 
     default TrinoFileSystem create(Supplier<ConnectorIdentity> identitySupplier)
