@@ -14,6 +14,7 @@ smoke-only:
   - ai-functions
   - bigquery
   - datasketches
+  - doris
   - druid
   - duckdb
   - elasticsearch
@@ -40,6 +41,7 @@ smoke-only:
   - session-property-managers
   - singlestore
   - thrift
+  - xcloud
 
 # In the CI matrix order
 suites:
