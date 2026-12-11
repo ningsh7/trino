@@ -20,6 +20,8 @@ import io.trino.plugin.jdbc.LongWriteFunction;
 import io.trino.plugin.jdbc.ObjectReadFunction;
 import io.trino.plugin.jdbc.ObjectWriteFunction;
 import io.trino.plugin.jdbc.SliceReadFunction;
+import io.trino.spi.connector.ConnectorSession;
+import io.trino.spi.predicate.Domain;
 import io.trino.spi.type.BooleanType;
 import io.trino.spi.type.DecimalType;
 import io.trino.spi.type.Int128;
@@ -57,7 +59,22 @@ public class TestXCloudTypes
 
     static ColumnMapping mapping(String name, int precision, int scale)
     {
-        return XCloudTypeMappings.columnMapping(testSessionBuilder().build().toConnectorSession(), handle(name, precision, scale)).orElseThrow();
+        return XCloudTypeMappings.columnMapping(testSessionBuilder().build().toConnectorSession(), handle(name, precision, scale), false).orElseThrow();
+    }
+
+    @Test
+    public void testVarcharPredicatePushdown()
+    {
+        ConnectorSession session = mock(ConnectorSession.class);
+        when(session.getProperty("domain_compaction_threshold", Integer.class)).thenReturn(10);
+        Domain month = Domain.singleValue(VarcharType.VARCHAR, utf8Slice("202612"));
+        var partial = XCloudTypeMappings.varcharPredicate(6, false).apply(session, month);
+        assertThat(partial.getPushedDown()).isEqualTo(month);
+        assertThat(partial.getRemainingFilter()).isEqualTo(month);
+        var exact = XCloudTypeMappings.varcharPredicate(6, true).apply(session, month);
+        assertThat(exact.getPushedDown()).isEqualTo(month);
+        assertThat(exact.getRemainingFilter().isAll()).isTrue();
+        assertThat(XCloudTypeMappings.varcharPredicate(5, true).apply(session, month).getPushedDown().isAll()).isTrue();
     }
 
     @Test

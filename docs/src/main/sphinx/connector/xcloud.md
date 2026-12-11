@@ -31,17 +31,58 @@ connect to the endpoints selected by the driver. Keep bulk column listing
 disabled. Schema and table names must be representable as unquoted XCloud
 identifiers.
 
+Set `xcloud.metadata-general-queue=true` to add the CirroData `RQ_GENERAL`
+hint to schema, table, and column metadata queries. The default is false.
+Compare cold metadata lookup times on the management and general queues
+before enabling it. This setting does not cache metadata.
+
+## Parallel reads
+
+By default each XCloud scan uses one JDBC split. To read one stable remote
+relation in parallel, configure its exact remote schema, relation, projected
+VARCHAR key and split boundaries in the catalog. For example:
+
+```properties
+xcloud.parallel-scan-ranges=SALES.CUSTOMERS.CUSTOMER_ID:25,50,75
+```
+
+The example creates four independent JDBC queries using string comparisons.
+The first range includes NULL, each boundary belongs to the range on its
+right, and the outer ranges are unbounded. Choose increasing, equal-width
+digit strings using the actual key distribution; the example cuts are
+illustrative. A catalog can opt in one relation with up to 32 ranges.
+Pushed aggregates, remote LIMIT/TopN, and scans without the projected split
+column keep the single-split path.
+
+Use this only for stable data and deterministic views. Connections do not
+share a snapshot. Concurrent writes or a changing view can produce
+inconsistent results across ranges. A view or source without efficient
+range access may rescan the same data per split. Compare remote plans,
+per-split rows, result parity and elapsed time before increasing concurrency.
+Remove the property to restore single-split reads.
+
 ## SQL support
 
 The connector supports reading tables and ordinary views, creating and dropping
 basic tables, inserting rows with `VALUES` or `SELECT`, and creating tables with
 `CREATE TABLE AS`. It also supports truncating tables and renaming a table within
 its schema. Queries support projection, integer and decimal predicates, and
-limit pushdown. Trino processes joins, grouping, and sorting.
+limit pushdown. The connector pushes equality and discrete IN predicates on
+VARCHAR, VARCHAR2, and STRING when the bound values fit the column byte limit
+and the domain compaction threshold. Trino rechecks these predicates by default.
+Set `xcloud.exact-varchar-equality=true` in a catalog only when equality on all
+these columns matches Trino, including case, trailing spaces, and Unicode.
+This removes the local recheck and allows aggregations above these filters to
+run remotely. Empty string literals and range comparisons stay local.
+
+The connector pushes count(*), count(column) on supported non-LOB columns, and SUM, MIN, MAX and their DISTINCT
+variants (including COUNT(DISTINCT column)) on supported exact numeric inputs, with optional exact numeric
+grouping keys. ORDER BY with LIMIT can run remotely for exact numeric sort keys,
+including explicit null ordering. Trino processes joins and unbounded sorting.
 
 `UPDATE` supports constant assignments to one or more columns, including
 `NULL`. Both `UPDATE` and `DELETE` require a filter that the connector can
-execute entirely on XCloud, or an unconditional statement. Text and temporal
+execute entirely on XCloud, or an unconditional statement. Text predicates with a local recheck and temporal
 predicates require Trino evaluation. Expression assignments, subquery
 assignments, and `MERGE` are unsupported.
 

@@ -17,11 +17,12 @@ import com.google.inject.Inject;
 import io.airlift.log.Logger;
 import io.trino.plugin.base.mapping.IdentifierMapping;
 import io.trino.plugin.jdbc.BaseJdbcClient;
-import io.trino.plugin.jdbc.BaseJdbcConfig;
 import io.trino.plugin.jdbc.ColumnMapping;
 import io.trino.plugin.jdbc.ConnectionFactory;
 import io.trino.plugin.jdbc.JdbcColumnHandle;
+import io.trino.plugin.jdbc.JdbcExpression;
 import io.trino.plugin.jdbc.JdbcOutputTableHandle;
+import io.trino.plugin.jdbc.JdbcSortItem;
 import io.trino.plugin.jdbc.JdbcTableHandle;
 import io.trino.plugin.jdbc.JdbcTypeHandle;
 import io.trino.plugin.jdbc.PreparedQuery;
@@ -30,9 +31,15 @@ import io.trino.plugin.jdbc.RemoteTableName;
 import io.trino.plugin.jdbc.WriteMapping;
 import io.trino.plugin.jdbc.logging.RemoteQueryModifier;
 import io.trino.spi.TrinoException;
+import io.trino.spi.connector.AggregateFunction;
+import io.trino.spi.connector.ColumnHandle;
 import io.trino.spi.connector.ConnectorSession;
+import io.trino.spi.connector.ConnectorSplitSource;
+import io.trino.spi.connector.FixedSplitSource;
 import io.trino.spi.connector.SchemaTableName;
 import io.trino.spi.connector.TableNotFoundException;
+import io.trino.spi.expression.Variable;
+import io.trino.spi.type.DecimalType;
 import io.trino.spi.type.Type;
 
 import javax.sql.rowset.CachedRowSet;
@@ -45,6 +52,7 @@ import java.sql.SQLException;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -58,6 +66,8 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static io.trino.plugin.jdbc.JdbcErrorCode.JDBC_ERROR;
 import static io.trino.plugin.jdbc.JdbcWriteSessionProperties.isNonTransactionalInsert;
 import static io.trino.spi.StandardErrorCode.NOT_SUPPORTED;
+import static io.trino.spi.type.BigintType.BIGINT;
+import static io.trino.spi.type.IntegerType.INTEGER;
 import static java.util.stream.Collectors.joining;
 
 public class XCloudClient
@@ -68,16 +78,92 @@ public class XCloudClient
     private static final Pattern DECIMAL_DECLARATION = Pattern.compile("(NUMBER|DECIMAL|NUMERIC)\\s*\\(\\s*([0-9]{1,2}|\\*)\\s*(?:,\\s*([+-]?[0-9]{1,3})\\s*)?\\)");
     private static final Pattern TIMESTAMP_DECLARATION = Pattern.compile("TIMESTAMP\\s*\\(\\s*([0-9])\\s*\\)");
 
+    private static final JdbcTypeHandle LONG_HANDLE = new JdbcTypeHandle(java.sql.Types.BIGINT, Optional.of("LONG"), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
+
+    private final boolean exactVarcharEquality;
+    private final String metadataSelect;
+    private final Optional<XCloudScanRanges> scanRanges;
+
     @Inject
-    public XCloudClient(BaseJdbcConfig config, ConnectionFactory connectionFactory, QueryBuilder queryBuilder, IdentifierMapping identifierMapping, RemoteQueryModifier queryModifier)
+    public XCloudClient(XCloudJdbcConfig config, ConnectionFactory connectionFactory, QueryBuilder queryBuilder, IdentifierMapping identifierMapping, RemoteQueryModifier queryModifier)
     {
         super("\"", connectionFactory, queryBuilder, config.getJdbcTypesMappedToVarchar(), identifierMapping, queryModifier, false);
+        exactVarcharEquality = config.isExactVarcharEquality();
+        scanRanges = Optional.ofNullable(config.getScanRanges()).map(XCloudScanRanges::parse);
+        metadataSelect = config.isMetadataGeneralQueue() ? "SELECT /*+ RQ_GENERAL */ " : "SELECT ";
+    }
+
+    @Override
+    public ConnectorSplitSource getSplits(ConnectorSession session, JdbcTableHandle table)
+    {
+        if (scanRanges.isPresent() && scanRanges.get().matches(table, () -> {
+            var relation = table.getRequiredNamedRelation();
+            return getColumns(session, relation.getSchemaTableName(), relation.getRemoteTableName());
+        })) {
+            return new FixedSplitSource(scanRanges.get().splits());
+        }
+        return super.getSplits(session, table);
+    }
+
+    @Override
+    public boolean supportsAggregationPushdown(ConnectorSession session, JdbcTableHandle table, List<AggregateFunction> aggregates, Map<String, ColumnHandle> assignments, List<List<ColumnHandle>> groupingSets)
+    {
+        return groupingSets.size() == 1 && groupingSets.getFirst().stream()
+                .map(JdbcColumnHandle.class::cast)
+                .map(JdbcColumnHandle::getColumnType)
+                .allMatch(XCloudClient::isExactNumeric);
+    }
+
+    private static boolean isExactNumeric(Type type)
+    {
+        return type.equals(INTEGER) || type.equals(BIGINT) || type instanceof DecimalType;
+    }
+
+    @Override
+    public Optional<JdbcExpression> implementAggregation(ConnectorSession session, AggregateFunction aggregate, Map<String, ColumnHandle> assignments)
+    {
+        if (aggregate.getFilter().isPresent() || !aggregate.getSortItems().isEmpty()) {
+            return Optional.empty();
+        }
+        String function = aggregate.getFunctionName();
+        if (function.equals("count") && aggregate.getArguments().isEmpty() && !aggregate.isDistinct()) {
+            return Optional.of(new JdbcExpression("count(*)", List.of(), LONG_HANDLE));
+        }
+        if (aggregate.getArguments().size() != 1 || !(aggregate.getArguments().getFirst() instanceof Variable variable)) {
+            return Optional.empty();
+        }
+        JdbcColumnHandle column = (JdbcColumnHandle) assignments.get(variable.getName());
+        if (!isExactNumeric(column.getColumnType())) {
+            String nativeType = column.getJdbcTypeHandle().jdbcTypeName().orElse("").toUpperCase(Locale.ROOT);
+            // XCloud excludes LOB arguments from all aggregates, including COUNT(column).
+            if (!function.equals("count") || aggregate.isDistinct() || !Set.of("VARCHAR", "VARCHAR2", "STRING", "CHAR", "DATE", "TIMESTAMP", "DOUBLE").contains(nativeType)) {
+                return Optional.empty();
+            }
+        }
+        JdbcTypeHandle resultType;
+        switch (function) {
+            case "count" -> resultType = LONG_HANDLE;
+            case "min", "max" -> resultType = column.getJdbcTypeHandle();
+            case "sum" -> {
+                if (aggregate.getOutputType() instanceof DecimalType decimal) {
+                    resultType = new JdbcTypeHandle(java.sql.Types.DECIMAL, Optional.of("NUMBER"), Optional.of(decimal.getPrecision()), Optional.of(decimal.getScale()), Optional.empty(), Optional.empty());
+                }
+                else {
+                    resultType = LONG_HANDLE;
+                }
+            }
+            default -> {
+                return Optional.empty();
+            }
+        }
+        String argument = (aggregate.isDistinct() ? "DISTINCT " : "") + quoted(column.getColumnName());
+        return Optional.of(new JdbcExpression(function + "(" + argument + ")", List.of(), resultType));
     }
 
     @Override
     public Collection<String> listSchemas(Connection connection)
     {
-        try (PreparedStatement statement = connection.prepareStatement("SELECT schema_name FROM v$user_schemas");
+        try (PreparedStatement statement = connection.prepareStatement(metadataSelect + "schema_name FROM v$user_schemas");
                 ResultSet result = statement.executeQuery()) {
             java.util.ArrayList<String> schemas = new java.util.ArrayList<>();
             while (result.next()) {
@@ -98,7 +184,7 @@ public class XCloudClient
             throws SQLException
     {
         // A single URL selects one database. Normalize TABLE_CAT in both metadata queries.
-        String sql = "SELECT 'Empty' AS TABLE_CAT, schema_name AS TABLE_SCHEM, table_name AS TABLE_NAME, table_type AS TABLE_TYPE, table_comment AS REMARKS FROM v$user_tables WHERE 1=1";
+        String sql = metadataSelect + "'Empty' AS TABLE_CAT, schema_name AS TABLE_SCHEM, table_name AS TABLE_NAME, table_type AS TABLE_TYPE, table_comment AS REMARKS FROM v$user_tables WHERE 1=1";
         if (schema.isPresent()) {
             sql += " AND schema_name = ?";
         }
@@ -114,7 +200,7 @@ public class XCloudClient
         try (Connection connection = connectionFactory.openConnection(session);
                 ResultSet rows = metadata(
                         connection,
-                        "SELECT 'Empty' AS TABLE_CAT, schema_name AS TABLE_SCHEM, table_name AS TABLE_NAME, column_name AS COLUMN_NAME, jdbc_data_type AS DATA_TYPE, data_type AS TYPE_NAME, data_size AS COLUMN_SIZE, nullable AS NULLABLE, column_comment AS REMARKS, ordinal_position AS ORDINAL_POSITION FROM v$user_tab_columns WHERE schema_name = ? AND table_name = ? ORDER BY ordinal_position",
+                        metadataSelect + "'Empty' AS TABLE_CAT, schema_name AS TABLE_SCHEM, table_name AS TABLE_NAME, column_name AS COLUMN_NAME, jdbc_data_type AS DATA_TYPE, data_type AS TYPE_NAME, data_size AS COLUMN_SIZE, nullable AS NULLABLE, column_comment AS REMARKS, ordinal_position AS ORDINAL_POSITION FROM v$user_tab_columns WHERE schema_name = ? AND table_name = ? ORDER BY ordinal_position",
                         List.of(table.getSchemaName().orElseThrow(), table.getTableName()))) {
             java.util.ArrayList<JdbcColumnHandle> columns = new java.util.ArrayList<>();
             while (rows.next()) {
@@ -225,13 +311,38 @@ public class XCloudClient
     @Override
     public Optional<ColumnMapping> toColumnMapping(ConnectorSession session, Connection connection, JdbcTypeHandle handle)
     {
-        return getForcedMappingToVarchar(handle).or(() -> XCloudTypeMappings.columnMapping(session, handle));
+        return getForcedMappingToVarchar(handle).or(() -> XCloudTypeMappings.columnMapping(session, handle, exactVarcharEquality));
     }
 
     @Override
     public WriteMapping toWriteMapping(ConnectorSession session, Type type)
     {
         return XCloudTypeMappings.writeMapping(type);
+    }
+
+    @Override
+    public boolean supportsTopN(ConnectorSession session, JdbcTableHandle handle, List<JdbcSortItem> sortOrder)
+    {
+        return sortOrder.stream().allMatch(item -> isExactNumeric(item.column().getColumnType()));
+    }
+
+    @Override
+    protected Optional<TopNFunction> topNFunction()
+    {
+        return Optional.of((query, items, limit) -> {
+            String orderBy = items.stream()
+                    .map(item -> quoted(item.column().getColumnName()) +
+                            (item.sortOrder().isAscending() ? " ASC" : " DESC") +
+                            (item.sortOrder().isNullsFirst() ? " NULLS FIRST" : " NULLS LAST"))
+                    .collect(joining(", "));
+            return query + " ORDER BY " + orderBy + " LIMIT " + limit;
+        });
+    }
+
+    @Override
+    public boolean isTopNGuaranteed(ConnectorSession session)
+    {
+        return true;
     }
 
     @Override

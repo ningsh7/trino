@@ -14,18 +14,23 @@
 package io.trino.plugin.xcloud;
 
 import io.trino.plugin.base.mapping.IdentifierMapping;
-import io.trino.plugin.jdbc.BaseJdbcConfig;
 import io.trino.plugin.jdbc.JdbcAssignmentItem;
 import io.trino.plugin.jdbc.JdbcColumnHandle;
 import io.trino.plugin.jdbc.JdbcNamedRelationHandle;
 import io.trino.plugin.jdbc.JdbcOutputTableHandle;
+import io.trino.plugin.jdbc.JdbcSortItem;
+import io.trino.plugin.jdbc.JdbcSplit;
+import io.trino.plugin.jdbc.JdbcTableHandle;
 import io.trino.plugin.jdbc.PreparedQuery;
 import io.trino.plugin.jdbc.QueryParameter;
 import io.trino.plugin.jdbc.RemoteTableName;
 import io.trino.plugin.jdbc.logging.RemoteQueryModifier;
+import io.trino.spi.connector.AggregateFunction;
 import io.trino.spi.connector.ColumnHandle;
 import io.trino.spi.connector.ConnectorSession;
+import io.trino.spi.connector.DynamicFilterSnapshot;
 import io.trino.spi.connector.SchemaTableName;
+import io.trino.spi.connector.SortOrder;
 import io.trino.spi.predicate.TupleDomain;
 import io.trino.spi.type.IntegerType;
 import org.junit.jupiter.api.Test;
@@ -36,9 +41,12 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 
+import static io.trino.spi.type.BigintType.BIGINT;
 import static io.trino.testing.TestingSession.testSessionBuilder;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -55,7 +63,56 @@ public class TestXCloudClient
 
     private XCloudClient client(Connection connection)
     {
-        return new XCloudClient(new BaseJdbcConfig(), _ -> connection, new XCloudQueryBuilder(RemoteQueryModifier.NONE), mock(IdentifierMapping.class), RemoteQueryModifier.NONE);
+        return new XCloudClient(new XCloudJdbcConfig(), _ -> connection, new XCloudQueryBuilder(RemoteQueryModifier.NONE), mock(IdentifierMapping.class), RemoteQueryModifier.NONE);
+    }
+
+    @Test
+    public void testParallelScan()
+    {
+        var config = new XCloudJdbcConfig().setScanRanges("S.T.USER_ID:25,50,75");
+        var client = new XCloudClient(config, _ -> mock(Connection.class), new XCloudQueryBuilder(RemoteQueryModifier.NONE), mock(IdentifierMapping.class), RemoteQueryModifier.NONE);
+        var relation = new JdbcNamedRelationHandle(new SchemaTableName("s", "t"), new RemoteTableName(Optional.empty(), Optional.of("S"), "T"), Optional.empty());
+        var column = JdbcColumnHandle.builder().setColumnName("USER_ID").setColumnType(io.trino.spi.type.VarcharType.VARCHAR).setJdbcTypeHandle(TestXCloudTypes.handle("VARCHAR", 100, 0)).build();
+        var table = new JdbcTableHandle(relation, TupleDomain.all(), List.of(), Optional.empty(), OptionalLong.empty(), Optional.of(List.of(column)), Optional.empty(), 0, Optional.empty(), List.of());
+        assertThat(client.getSplits(SESSION, table).getNextBatch(10, DynamicFilterSnapshot.EMPTY).join())
+                .extracting(split -> ((JdbcSplit) split).getAdditionalPredicate().orElseThrow())
+                .containsExactly(
+                        "\"USER_ID\" IS NULL OR \"USER_ID\" < '25'",
+                        "\"USER_ID\" >= '25' AND \"USER_ID\" < '50'",
+                        "\"USER_ID\" >= '50' AND \"USER_ID\" < '75'",
+                        "\"USER_ID\" >= '75'");
+        var unprojected = new JdbcTableHandle(relation.getSchemaTableName(), relation.getRemoteTableName(), Optional.empty());
+        assertThat(XCloudScanRanges.parse(config.getScanRanges()).matches(unprojected, () -> List.of(column))).isTrue();
+        var limited = new JdbcTableHandle(relation, TupleDomain.all(), List.of(), Optional.empty(), OptionalLong.of(1), Optional.of(List.of(column)), Optional.empty(), 0, Optional.empty(), List.of());
+        assertThat(client.getSplits(SESSION, limited).getNextBatch(10, DynamicFilterSnapshot.EMPTY).join()).hasSize(1);
+        var query = new io.trino.plugin.jdbc.JdbcQueryRelationHandle(new PreparedQuery("SELECT count(*) FROM S.T", List.of()));
+        var aggregate = new JdbcTableHandle(query, TupleDomain.all(), List.of(), Optional.empty(), OptionalLong.empty(), Optional.of(List.of(column)), Optional.empty(), 0, Optional.empty(), List.of());
+        assertThat(client.getSplits(SESSION, aggregate).getNextBatch(10, DynamicFilterSnapshot.EMPTY).join()).hasSize(1);
+        assertThatThrownBy(() -> XCloudScanRanges.parse("S.T.USER_ID:50,25")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> XCloudScanRanges.parse("S.T.USER_ID:2'5")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    public void testAggregationPushdown()
+    {
+        XCloudClient client = client(mock(Connection.class));
+        AggregateFunction count = new AggregateFunction("count", BIGINT, List.of(), List.of(), false, Optional.empty());
+        assertThat(client.implementAggregation(SESSION, count, Map.of()).orElseThrow().getExpression()).isEqualTo("count(*)");
+        JdbcColumnHandle column = JdbcColumnHandle.builder().setColumnName("I").setColumnType(IntegerType.INTEGER).setJdbcTypeHandle(TestXCloudTypes.handle("INT", 10, 0)).build();
+        AggregateFunction sum = new AggregateFunction("sum", BIGINT, List.of(new io.trino.spi.expression.Variable("i", IntegerType.INTEGER)), List.of(), false, Optional.empty());
+        var expression = client.implementAggregation(SESSION, sum, Map.of("i", column)).orElseThrow();
+        assertThat(expression.getExpression()).isEqualTo("sum(\"I\")");
+        assertThat(expression.getJdbcTypeHandle().jdbcTypeName()).contains("LONG");
+    }
+
+    @Test
+    public void testTopNPushdown()
+    {
+        XCloudClient client = client(mock(Connection.class));
+        JdbcColumnHandle column = JdbcColumnHandle.builder().setColumnName("I").setColumnType(IntegerType.INTEGER).setJdbcTypeHandle(TestXCloudTypes.handle("INT", 10, 0)).build();
+        List<JdbcSortItem> order = List.of(new JdbcSortItem(column, SortOrder.DESC_NULLS_LAST));
+        assertThat(client.supportsTopN(SESSION, null, order)).isTrue();
+        assertThat(client.topNFunction().orElseThrow().apply("SELECT * FROM T", order, 3)).isEqualTo("SELECT * FROM T ORDER BY \"I\" DESC NULLS LAST LIMIT 3");
     }
 
     @Test
@@ -126,10 +183,12 @@ public class TestXCloudClient
         when(metadata.getColumnLabel(1)).thenReturn("TABLE_CAT");
         when(result.next()).thenReturn(true, false);
         when(result.getString(1)).thenReturn("Empty");
-        try (ResultSet rows = client(connection).getTables(connection, Optional.of("s%_'中文"), Optional.of("t_\""))) {
+        XCloudClient client = new XCloudClient(new XCloudJdbcConfig().setMetadataGeneralQueue(true), _ -> connection, new XCloudQueryBuilder(RemoteQueryModifier.NONE), mock(IdentifierMapping.class), RemoteQueryModifier.NONE);
+        try (ResultSet rows = client.getTables(connection, Optional.of("s%_'中文"), Optional.of("t_\""))) {
             assertThat(rows.next()).isTrue();
             assertThat(rows.getString("TABLE_CAT")).isEqualTo("Empty");
         }
+        verify(connection).prepareStatement(org.mockito.ArgumentMatchers.startsWith("SELECT /*+ RQ_GENERAL */ "));
         verify(statement).setString(1, "s%_'中文");
         verify(statement).setString(2, "t_\"");
         verify(statement).close();

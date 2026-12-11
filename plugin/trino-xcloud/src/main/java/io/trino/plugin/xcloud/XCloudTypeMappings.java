@@ -13,15 +13,18 @@
  */
 package io.trino.plugin.xcloud;
 
+import io.airlift.slice.Slice;
 import io.trino.plugin.jdbc.ColumnMapping;
 import io.trino.plugin.jdbc.JdbcTypeHandle;
 import io.trino.plugin.jdbc.LongWriteFunction;
 import io.trino.plugin.jdbc.ObjectReadFunction;
 import io.trino.plugin.jdbc.ObjectWriteFunction;
+import io.trino.plugin.jdbc.PredicatePushdownController;
 import io.trino.plugin.jdbc.SliceWriteFunction;
 import io.trino.plugin.jdbc.WriteMapping;
 import io.trino.spi.TrinoException;
 import io.trino.spi.connector.ConnectorSession;
+import io.trino.spi.predicate.Domain;
 import io.trino.spi.type.CharType;
 import io.trino.spi.type.DecimalType;
 import io.trino.spi.type.Int128;
@@ -36,9 +39,11 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
+import static io.trino.plugin.jdbc.JdbcMetadataSessionProperties.getDomainCompactionThreshold;
 import static io.trino.plugin.jdbc.PredicatePushdownController.DISABLE_PUSHDOWN;
 import static io.trino.plugin.jdbc.StandardColumnMappings.bigintColumnMapping;
 import static io.trino.plugin.jdbc.StandardColumnMappings.bigintWriteFunction;
@@ -72,7 +77,7 @@ final class XCloudTypeMappings
 {
     private XCloudTypeMappings() {}
 
-    static Optional<ColumnMapping> columnMapping(ConnectorSession session, JdbcTypeHandle handle)
+    static Optional<ColumnMapping> columnMapping(ConnectorSession session, JdbcTypeHandle handle, boolean exactVarcharEquality)
     {
         // XCloud's type codes are not consistently standard (e.g. INT=-1 in getTypeInfo).
         // Prefer the native type name. Never reinterpret an unknown named type merely by its code.
@@ -84,7 +89,11 @@ final class XCloudTypeMappings
             case "NUMBER", "DECIMAL", "NUMERIC" -> decimalType(handle).map(XCloudTypeMappings::decimalMapping);
             case "CHAR" -> handle.columnSize().filter(size -> size > 0 && size <= CharType.MAX_LENGTH).map(size ->
                     ColumnMapping.sliceMapping(CharType.createCharType(size), charReadFunction(CharType.createCharType(size)), textWriter(size), DISABLE_PUSHDOWN));
-            case "VARCHAR", "VARCHAR2", "STRING", "CLOB" -> Optional.of(ColumnMapping.sliceMapping(createUnboundedVarcharType(), (name.equals("CLOB") ? clobReader() : varcharReadFunction(createUnboundedVarcharType())), name.equals("CLOB") ? varcharWriteFunction() : textWriter(handle.columnSize().orElse(6000)), DISABLE_PUSHDOWN));
+            case "VARCHAR", "VARCHAR2", "STRING" -> {
+                int bytes = handle.columnSize().orElse(6000);
+                yield Optional.of(ColumnMapping.sliceMapping(createUnboundedVarcharType(), varcharReadFunction(createUnboundedVarcharType()), textWriter(bytes), varcharPredicate(bytes, exactVarcharEquality)));
+            }
+            case "CLOB" -> Optional.of(ColumnMapping.sliceMapping(createUnboundedVarcharType(), clobReader(), varcharWriteFunction(), DISABLE_PUSHDOWN));
             case "BLOB" -> Optional.of(ColumnMapping.sliceMapping(VARBINARY, blobReader(), SliceWriteFunction.of(Types.BLOB, (_, _, _) -> { throw unsupported("BLOB writes: XCloud 2.14.7 has no implemented binary setter"); }), DISABLE_PUSHDOWN));
             case "DATE" -> Optional.of(ColumnMapping.longMapping(
                     TimestampType.createTimestampType(0),
@@ -196,6 +205,26 @@ final class XCloudTypeMappings
             {
                 statement.setNull(index, Types.VARCHAR);
             }
+        };
+    }
+
+    static PredicatePushdownController varcharPredicate(int bytes, boolean exactEquality)
+    {
+        return (session, domain) -> {
+            if (domain.isOnlyNull() || domain.getValues().isAll()) {
+                return new PredicatePushdownController.DomainPushdownResult(domain, Domain.all(domain.getType()));
+            }
+            if (!domain.getValues().isDiscreteSet()) {
+                return DISABLE_PUSHDOWN.apply(session, domain);
+            }
+            List<Object> values = domain.getValues().getDiscreteSet();
+            // Avoid binding oversized values or relying on driver handling of empty strings.
+            if (values.size() > getDomainCompactionThreshold(session) || values.stream()
+                    .map(Slice.class::cast)
+                    .anyMatch(value -> value.length() == 0 || value.length() > bytes)) {
+                return DISABLE_PUSHDOWN.apply(session, domain);
+            }
+            return new PredicatePushdownController.DomainPushdownResult(domain, exactEquality ? Domain.all(domain.getType()) : domain);
         };
     }
 

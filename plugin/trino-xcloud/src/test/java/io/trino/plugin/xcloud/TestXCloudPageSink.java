@@ -14,7 +14,6 @@
 package io.trino.plugin.xcloud;
 
 import io.trino.plugin.base.mapping.IdentifierMapping;
-import io.trino.plugin.jdbc.BaseJdbcConfig;
 import io.trino.plugin.jdbc.JdbcClient;
 import io.trino.plugin.jdbc.JdbcOutputTableHandle;
 import io.trino.plugin.jdbc.JdbcPageSink;
@@ -91,7 +90,7 @@ public class TestXCloudPageSink
     {
         ConnectorSession session = mock(ConnectorSession.class);
         when(session.getProperty("write_batch_size", Integer.class)).thenReturn(2);
-        XCloudClient client = new XCloudClient(new BaseJdbcConfig(), _ -> connection, new XCloudQueryBuilder(RemoteQueryModifier.NONE), mock(IdentifierMapping.class), RemoteQueryModifier.NONE);
+        XCloudClient client = new XCloudClient(new XCloudJdbcConfig(), _ -> connection, new XCloudQueryBuilder(RemoteQueryModifier.NONE), mock(IdentifierMapping.class), RemoteQueryModifier.NONE);
         JdbcOutputTableHandle handle = new JdbcOutputTableHandle(new RemoteTableName(Optional.of("Empty"), Optional.of("s"), "t"), List.of("v"), List.of(BIGINT), Optional.empty(), Optional.of("tmp_trino_test"), Optional.empty());
         return new JdbcPageSink(session, handle, client, () -> 1, RemoteQueryModifier.NONE, JdbcClient::buildInsertSql);
     }
