@@ -38,6 +38,8 @@ import java.util.Optional;
 import static io.trino.SystemSessionProperties.getCharVarcharCoercion;
 import static io.trino.matching.Capture.newCapture;
 import static io.trino.metadata.GlobalFunctionCatalog.builtinFunctionName;
+import static io.trino.spi.type.BigintType.BIGINT;
+import static io.trino.sql.ir.IrExpressions.nullIf;
 import static io.trino.sql.planner.plan.Patterns.aggregation;
 import static io.trino.sql.planner.plan.Patterns.project;
 import static io.trino.sql.planner.plan.Patterns.source;
@@ -74,6 +76,25 @@ public class SimplifyCountOverConstant
         Map<Symbol, AggregationNode.Aggregation> aggregations = new LinkedHashMap<>(parent.getAggregations());
 
         ResolvedFunction countFunction = plannerContext.getMetadata().resolveBuiltinFunction(getCharVarcharCoercion(context.getSession()), "count", ImmutableList.of());
+
+        // A global SUM(BIGINT '1') counts rows and returns NULL on empty input.
+        // Exposing count(*) lets connectors aggregate without projecting a constant per row.
+        if (parent.getStep() == AggregationNode.Step.SINGLE && parent.hasSingleGlobalAggregation() && aggregations.size() == 1) {
+            Entry<Symbol, AggregationNode.Aggregation> entry = aggregations.entrySet().iterator().next();
+            AggregationNode.Aggregation sum = entry.getValue();
+            if (sum.getResolvedFunction().signature().getName().equals(builtinFunctionName("sum")) &&
+                    !sum.isDistinct() && sum.getMask().isEmpty() && sum.getFilter().isEmpty() && sum.getOrderingScheme().isEmpty() &&
+                    sum.getArguments().size() == 1 && sum.getArguments().getFirst() instanceof Reference reference &&
+                    new Constant(BIGINT, 1L).equals(child.getAssignments().get(Symbol.from(reference)))) {
+                Symbol count = context.getSymbolAllocator().newSymbol("count", BIGINT);
+                AggregationNode rows = AggregationNode.builderFrom(parent)
+                        .setAggregations(Map.of(count, new AggregationNode.Aggregation(countFunction, ImmutableList.of(), false, Optional.empty(), Optional.empty(), Optional.empty())))
+                        .build();
+                return Result.ofPlanNode(new ProjectNode(context.getIdAllocator().getNextId(), rows, Assignments.of(
+                        entry.getKey(),
+                        nullIf(plannerContext.getMetadata(), plannerContext.getTypeManager(), getCharVarcharCoercion(context.getSession()), context.getSymbolAllocator(), count.toSymbolReference(), new Constant(BIGINT, 0L)))));
+            }
+        }
 
         for (Entry<Symbol, AggregationNode.Aggregation> entry : parent.getAggregations().entrySet()) {
             Symbol symbol = entry.getKey();
