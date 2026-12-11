@@ -64,7 +64,7 @@ public class TestDefaultDeltaLakeFileSystemFactory
                 return true;
             }
         };
-        DeltaLakeTableCredentials tableCredentials = new DeltaLakeTableCredentials(
+        DeltaLakeTableCredentials tableCredentials = DeltaLakeTableCredentials.of(
                 VendedCredentialsHandle.empty("s3://bucket/table"),
                 credentials);
 

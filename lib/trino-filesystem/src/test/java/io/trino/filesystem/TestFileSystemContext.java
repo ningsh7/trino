@@ -31,6 +31,7 @@ import io.trino.testing.TestingConnectorSession;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -147,7 +148,7 @@ public class TestFileSystemContext
             implements BlobCache
     {
         @Override
-        public Blob get(CacheKey key, BlobSource source)
+        public Optional<Blob> get(CacheKey key, BlobSource source)
                 throws IOException
         {
             throw new UnsupportedOperationException();

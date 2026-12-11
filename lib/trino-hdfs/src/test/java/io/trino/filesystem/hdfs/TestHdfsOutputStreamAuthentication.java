@@ -129,7 +129,7 @@ public class TestHdfsOutputStreamAuthentication
     private static HdfsEnvironment createEnvironment(HdfsAuthentication authentication)
     {
         return new HdfsEnvironment(
-                new DynamicHdfsConfiguration(new HdfsConfigurationInitializer(new HdfsConfig()), emptySet()),
+                new DynamicHdfsConfiguration(new HdfsConfigurationInitializer(new HdfsConfig()), ImmutableSet.of()),
                 new HdfsConfig(),
                 authentication);
     }
