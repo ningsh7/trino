@@ -41,6 +41,13 @@ public class TestAggregation
     }
 
     @Test
+    public void testSumOne()
+    {
+        assertThat(assertions.query("SELECT sum(1) FROM (VALUES 1, 2) t(x)")).matches("VALUES BIGINT '2'");
+        assertThat(assertions.query("SELECT sum(1) FROM (VALUES 1, 2) t(x) WHERE x > 2")).matches("VALUES CAST(NULL AS bigint)");
+    }
+
+    @Test
     public void testDecimalAverageWithScaledOverflow()
     {
         assertThat(assertions.query("SELECT avg(x) FROM UNNEST(CAST(ARRAY[0.9, 0.9] AS array(decimal(38,38)))) t(x)"))

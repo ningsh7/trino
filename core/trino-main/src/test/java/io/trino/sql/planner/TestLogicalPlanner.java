@@ -2274,6 +2274,15 @@ public class TestLogicalPlanner
     }
 
     @Test
+    public void testSumOneUsesRowCount()
+    {
+        assertThat(searchFrom(plan("SELECT sum(1) FROM orders WHERE orderstatus = 'F'", OPTIMIZED).getRoot())
+                .where(node -> node instanceof AggregationNode aggregation && aggregation.getAggregations().values().stream()
+                        .anyMatch(function -> function.getResolvedFunction().signature().getName().functionName().equals("count") && function.getArguments().isEmpty()))
+                .matches()).isTrue();
+    }
+
+    @Test
     public void testRedundantLimitNodeRemoval()
     {
         String query = "SELECT count(*) FROM orders LIMIT 10";
