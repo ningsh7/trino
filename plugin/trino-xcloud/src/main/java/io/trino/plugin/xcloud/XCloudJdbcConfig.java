@@ -13,12 +13,54 @@
  */
 package io.trino.plugin.xcloud;
 
+import io.airlift.configuration.Config;
 import io.trino.plugin.jdbc.BaseJdbcConfig;
 import jakarta.validation.constraints.AssertTrue;
 
 public class XCloudJdbcConfig
         extends BaseJdbcConfig
 {
+    private boolean exactVarcharEquality;
+    private boolean metadataGeneralQueue;
+
+    private String scanRanges;
+
+    public String getScanRanges()
+    {
+        return scanRanges;
+    }
+
+    @Config("xcloud.parallel-scan-ranges")
+    public XCloudJdbcConfig setScanRanges(String ranges)
+    {
+        scanRanges = ranges;
+        return this;
+    }
+
+    public boolean isMetadataGeneralQueue()
+    {
+        return metadataGeneralQueue;
+    }
+
+    @Config("xcloud.metadata-general-queue")
+    public XCloudJdbcConfig setMetadataGeneralQueue(boolean metadataGeneralQueue)
+    {
+        this.metadataGeneralQueue = metadataGeneralQueue;
+        return this;
+    }
+
+    public boolean isExactVarcharEquality()
+    {
+        return exactVarcharEquality;
+    }
+
+    @Config("xcloud.exact-varchar-equality")
+    public XCloudJdbcConfig setExactVarcharEquality(boolean exactVarcharEquality)
+    {
+        this.exactVarcharEquality = exactVarcharEquality;
+        return this;
+    }
+
     @AssertTrue(message = "XCloud JDBC URL must start with jdbc:xcloud:@ and include a database")
     public boolean isUrlValid()
     {
