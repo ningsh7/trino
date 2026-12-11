@@ -30,6 +30,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import static com.google.common.base.Throwables.getStackTraceAsString;
 import static com.google.common.base.Verify.verify;
 import static com.google.common.collect.Streams.stream;
 import static java.nio.file.Files.newDirectoryStream;
@@ -71,7 +72,7 @@ final class HdfsFileSystemLoader
                     .newInstance(config, catalogName, context);
         }
         catch (ReflectiveOperationException e) {
-            throw new RuntimeException(e);
+            throw initializationFailure("construct", e);
         }
     }
 
@@ -82,7 +83,7 @@ final class HdfsFileSystemLoader
             return (Map<String, Boolean>) manager.getClass().getMethod("configure").invoke(manager);
         }
         catch (ReflectiveOperationException e) {
-            throw new RuntimeException("Failed to configure HDFS:\n%s\n%s\n%s".formatted("<".repeat(70), e.getCause(), ">".repeat(70)), e);
+            throw initializationFailure("configure", e);
         }
     }
 
@@ -92,8 +93,16 @@ final class HdfsFileSystemLoader
             return (TrinoFileSystemFactory) manager.getClass().getMethod("create").invoke(manager);
         }
         catch (ReflectiveOperationException e) {
-            throw new RuntimeException(e);
+            throw initializationFailure("create", e);
         }
+    }
+
+    static RuntimeException initializationFailure(String operation, ReflectiveOperationException failure)
+    {
+        // Bootstrap closes the HDFS class loader when connector initialization fails. Guice
+        // exceptions format their messages lazily, potentially loading more classes. Render
+        // the complete exception now and do not retain a cause from the closing class loader.
+        return new RuntimeException("Failed to %s HDFS:\n%s".formatted(operation, getStackTraceAsString(failure)));
     }
 
     @PreDestroy
