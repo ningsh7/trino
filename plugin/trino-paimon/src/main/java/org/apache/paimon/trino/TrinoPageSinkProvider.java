@@ -36,7 +36,6 @@ import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.Table;
 import org.apache.paimon.table.sink.BatchTableWrite;
 import org.apache.paimon.table.sink.BatchWriteBuilder;
-import org.apache.paimon.trino.catalog.TrinoCatalog;
 
 import java.util.Optional;
 
@@ -49,15 +48,12 @@ import static org.apache.paimon.trino.ClassLoaderUtils.runWithContextClassLoader
 public class TrinoPageSinkProvider
         implements ConnectorPageSinkProvider
 {
-    private final TrinoCatalog trinoCatalog;
+    private final TrinoMetadataFactory metadataFactory;
 
     @Inject
     public TrinoPageSinkProvider(TrinoMetadataFactory trinoMetadataFactory)
     {
-        this.trinoCatalog =
-                requireNonNull(trinoMetadataFactory, "trinoMetadataFactory is null")
-                        .create()
-                        .catalog();
+        this.metadataFactory = requireNonNull(trinoMetadataFactory, "trinoMetadataFactory is null");
     }
 
     @Override
@@ -86,8 +82,7 @@ public class TrinoPageSinkProvider
             TrinoTableHandle tableHandle,
             ConnectorSession session)
     {
-        trinoCatalog.initSession(session);
-        Table table = tableHandle.tableWithDynamicOptions(trinoCatalog, session);
+        Table table = metadataFactory.loadTable(tableHandle, session);
         validataBucketMode(table);
 
         return runWithContextClassLoader(
@@ -124,7 +119,7 @@ public class TrinoPageSinkProvider
             MemoryContext memoryContext)
     {
         TrinoTableHandle trinoTableHandle = (TrinoTableHandle) mergeHandle.getTableHandle();
-        Table table = trinoTableHandle.tableWithDynamicOptions(trinoCatalog, session);
+        Table table = metadataFactory.loadTable(trinoTableHandle, session);
         return new TrinoMergeSink(
                 createPageSink(trinoTableHandle, session), table.rowType().getFields().size());
     }

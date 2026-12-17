@@ -20,9 +20,12 @@ package org.apache.paimon.trino;
 
 import com.google.inject.Inject;
 import io.trino.filesystem.TrinoFileSystemFactory;
-import jakarta.annotation.PreDestroy;
+import io.trino.spi.connector.ConnectorSession;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.paimon.catalog.CatalogContext;
 import org.apache.paimon.options.Options;
+import org.apache.paimon.security.SecurityContext;
+import org.apache.paimon.table.Table;
 import org.apache.paimon.trino.catalog.TrinoCatalog;
 
 import java.util.Map;
@@ -34,25 +37,41 @@ public class TrinoMetadataFactory
 {
     private static final String HADOOP_CONF_PREFIX = "hadoop.";
 
-    private final TrinoCatalog catalog;
+    private final Options options;
+    private final Configuration configuration;
+    private final TrinoFileSystemFactory fileSystemFactory;
 
     @Inject
     public TrinoMetadataFactory(Options options, TrinoFileSystemFactory fileSystemFactory)
     {
-        this.catalog =
-                new TrinoCatalog(options, createHadoopConfiguration(options), fileSystemFactory);
+        this.options = options;
+        this.configuration = createHadoopConfiguration(options);
+        this.fileSystemFactory = fileSystemFactory;
+        // Paimon installs a process-wide Hadoop security context. Initialize it once per connector.
+        try {
+            SecurityContext.install(CatalogContext.create(options, configuration));
+        }
+        catch (Exception e) {
+            throw new RuntimeException("Failed to initialize Paimon security", e);
+        }
     }
 
     public TrinoMetadata create()
     {
-        return new TrinoMetadata(catalog);
+        return new TrinoMetadata(this);
     }
 
-    @PreDestroy
-    public void close()
-            throws Exception
+    public TrinoCatalog openCatalog(ConnectorSession session)
     {
-        catalog.close();
+        return new TrinoCatalog(options, configuration, fileSystemFactory, session);
+    }
+
+    Table loadTable(TrinoTableHandle handle, ConnectorSession session)
+    {
+        // Workers do not receive cleanupQuery. The resolved table retains its own TrinoFileIO.
+        try (TrinoCatalog catalog = openCatalog(session)) {
+            return handle.tableWithDynamicOptions(catalog, session);
+        }
     }
 
     private static Configuration createHadoopConfiguration(Options options)

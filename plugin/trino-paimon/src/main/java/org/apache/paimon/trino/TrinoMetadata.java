@@ -19,6 +19,7 @@
 package org.apache.paimon.trino;
 
 import io.airlift.slice.Slice;
+import io.trino.filesystem.FileSystemContext;
 import io.trino.spi.TrinoException;
 import io.trino.spi.connector.Assignment;
 import io.trino.spi.connector.ColumnHandle;
@@ -83,6 +84,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -104,16 +106,27 @@ public class TrinoMetadata
 {
     private static final String TAG_PREFIX = "tag-";
 
-    protected final TrinoCatalog catalog;
+    private final TrinoMetadataFactory factory;
+    private final Map<String, Map<FileSystemContext, TrinoCatalog>> catalogs = new ConcurrentHashMap<>();
 
-    public TrinoMetadata(TrinoCatalog catalog)
+    public TrinoMetadata(TrinoMetadataFactory factory)
     {
-        this.catalog = catalog;
+        this.factory = factory;
     }
 
-    public TrinoCatalog catalog()
+    private TrinoCatalog catalog(ConnectorSession session)
     {
-        return catalog;
+        return catalogs.computeIfAbsent(session.getQueryId(), _ -> new ConcurrentHashMap<>())
+                .computeIfAbsent(FileSystemContext.of(session), _ -> factory.openCatalog(session));
+    }
+
+    @Override
+    public void cleanupQuery(ConnectorSession session)
+    {
+        Map<FileSystemContext, TrinoCatalog> queryCatalogs = catalogs.remove(session.getQueryId());
+        if (queryCatalogs != null) {
+            queryCatalogs.values().forEach(TrinoCatalog::close);
+        }
     }
 
     @Override
@@ -121,6 +134,7 @@ public class TrinoMetadata
             ConnectorSession session,
             ConnectorTableHandle tableHandle)
     {
+        TrinoCatalog catalog = catalog(session);
         TrinoTableHandle trinoTableHandle = (TrinoTableHandle) tableHandle;
         Table table = trinoTableHandle.table(catalog);
         if (!(table instanceof FileStoreTable)) {
@@ -203,6 +217,7 @@ public class TrinoMetadata
             TrinoTableHandle insertHandle,
             Collection<Slice> fragments)
     {
+        TrinoCatalog catalog = catalog(session);
         CommitMessageSerializer serializer = new CommitMessageSerializer();
         List<CommitMessage> commitMessages =
                 fragments.stream()
@@ -246,6 +261,7 @@ public class TrinoMetadata
             ConnectorSession session,
             ConnectorTableHandle tableHandle)
     {
+        TrinoCatalog catalog = catalog(session);
         TrinoTableHandle trinoTableHandle = (TrinoTableHandle) tableHandle;
         Table table = trinoTableHandle.table(catalog);
         if (!(table instanceof FileStoreTable)) {
@@ -270,6 +286,7 @@ public class TrinoMetadata
             ConnectorSession session,
             ConnectorTableHandle tableHandle)
     {
+        TrinoCatalog catalog = catalog(session);
         TrinoTableHandle trinoTableHandle = (TrinoTableHandle) tableHandle;
         Table table = trinoTableHandle.table(catalog);
         if (!(table instanceof FileStoreTable)) {
@@ -314,7 +331,7 @@ public class TrinoMetadata
     @Override
     public boolean schemaExists(ConnectorSession session, String schemaName)
     {
-        catalog.initSession(session);
+        TrinoCatalog catalog = catalog(session);
         try {
             catalog.getDatabase(schemaName);
             return true;
@@ -327,7 +344,7 @@ public class TrinoMetadata
     @Override
     public List<String> listSchemaNames(ConnectorSession session)
     {
-        catalog.initSession(session);
+        TrinoCatalog catalog = catalog(session);
         return catalog.listDatabases();
     }
 
@@ -338,12 +355,12 @@ public class TrinoMetadata
             Map<String, Object> properties,
             TrinoPrincipal owner)
     {
+        TrinoCatalog catalog = catalog(session);
         checkArgument(
                 !StringUtils.isNullOrWhitespaceOnly(schemaName),
                 "schemaName cannot be null or empty");
 
         try {
-            catalog.initSession(session);
             catalog.createDatabase(schemaName, true);
         }
         catch (Catalog.DatabaseAlreadyExistException e) {
@@ -354,11 +371,11 @@ public class TrinoMetadata
     @Override
     public void dropSchema(ConnectorSession session, String schemaName, boolean cascade)
     {
+        TrinoCatalog catalog = catalog(session);
         checkArgument(
                 !StringUtils.isNullOrWhitespaceOnly(schemaName),
                 "schemaName cannot be null or empty");
         try {
-            catalog.initSession(session);
             catalog.dropDatabase(schemaName, false, true);
         }
         catch (Catalog.DatabaseNotEmptyException e) {
@@ -376,6 +393,7 @@ public class TrinoMetadata
             Optional<ConnectorTableVersion> startVersion,
             Optional<ConnectorTableVersion> endVersion)
     {
+        TrinoCatalog catalog = catalog(session);
         if (startVersion.isPresent()) {
             throw new TrinoException(
                     NOT_SUPPORTED, "Read paimon table with start version is not supported");
@@ -423,7 +441,6 @@ public class TrinoMetadata
                     }
                     else {
                         try {
-                            catalog.initSession(session);
                             Table table =
                                     catalog.getTable(
                                             new Identifier(
@@ -474,7 +491,7 @@ public class TrinoMetadata
             SchemaTableName tableName,
             Map<String, String> dynamicOptions)
     {
-        catalog.initSession(session);
+        TrinoCatalog catalog = catalog(session);
         try {
             catalog.getTable(
                     Identifier.create(tableName.getSchemaName(), tableName.getTableName()));
@@ -491,7 +508,7 @@ public class TrinoMetadata
             ConnectorSession session,
             ConnectorTableHandle tableHandle)
     {
-        catalog.initSession(session);
+        TrinoCatalog catalog = catalog(session);
         return ((TrinoTableHandle) tableHandle).tableMetadata(catalog);
     }
 
@@ -501,6 +518,7 @@ public class TrinoMetadata
             ConnectorTableHandle tableHandle,
             Map<String, Optional<Object>> properties)
     {
+        TrinoCatalog catalog = catalog(session);
         TrinoTableHandle trinoTableHandle = (TrinoTableHandle) tableHandle;
         Identifier identifier =
                 new Identifier(trinoTableHandle.getSchemaName(), trinoTableHandle.getTableName());
@@ -511,7 +529,6 @@ public class TrinoMetadata
         options.forEach((key, value) -> changes.add(SchemaChange.setOption(key, value)));
         // TODO: remove options, SET PROPERTIES x = DEFAULT
         try {
-            catalog.initSession(session);
             catalog.alterTable(identifier, changes, false);
         }
         catch (Exception e) {
@@ -523,16 +540,16 @@ public class TrinoMetadata
     @Override
     public List<SchemaTableName> listTables(ConnectorSession session, Optional<String> schemaName)
     {
-        catalog.initSession(session);
+        TrinoCatalog catalog = catalog(session);
         List<SchemaTableName> tables = new ArrayList<>();
         schemaName
                 .map(Collections::singletonList)
                 .orElseGet(catalog::listDatabases)
-                .forEach(schema -> tables.addAll(listTables(schema)));
+                .forEach(schema -> tables.addAll(listTables(catalog, schema)));
         return tables;
     }
 
-    private List<SchemaTableName> listTables(String schema)
+    private List<SchemaTableName> listTables(TrinoCatalog catalog, String schema)
     {
         try {
             return catalog.listTables(schema).stream()
@@ -550,6 +567,7 @@ public class TrinoMetadata
             ConnectorTableMetadata tableMetadata,
             SaveMode saveMode)
     {
+        TrinoCatalog catalog = catalog(session);
         if (saveMode == SaveMode.REPLACE) {
             throw new UnsupportedOperationException("Create or replace table is not supported.");
         }
@@ -557,7 +575,6 @@ public class TrinoMetadata
         Identifier identifier = Identifier.create(table.getSchemaName(), table.getTableName());
 
         try {
-            catalog.initSession(session);
             catalog.createTable(identifier, prepareSchema(tableMetadata), false);
         }
         catch (Catalog.DatabaseNotExistException e) {
@@ -594,9 +611,9 @@ public class TrinoMetadata
             ConnectorTableHandle tableHandle,
             SchemaTableName newTableName)
     {
+        TrinoCatalog catalog = catalog(session);
         TrinoTableHandle oldTableHandle = (TrinoTableHandle) tableHandle;
         try {
-            catalog.initSession(session);
             catalog.renameTable(
                     new Identifier(oldTableHandle.getSchemaName(), oldTableHandle.getTableName()),
                     new Identifier(newTableName.getSchemaName(), newTableName.getTableName()),
@@ -615,9 +632,9 @@ public class TrinoMetadata
     @Override
     public void dropTable(ConnectorSession session, ConnectorTableHandle tableHandle)
     {
+        TrinoCatalog catalog = catalog(session);
         TrinoTableHandle trinoTableHandle = (TrinoTableHandle) tableHandle;
         try {
-            catalog.initSession(session);
             catalog.dropTable(
                     new Identifier(
                             trinoTableHandle.getSchemaName(), trinoTableHandle.getTableName()),
@@ -634,6 +651,7 @@ public class TrinoMetadata
             ConnectorSession session,
             ConnectorTableHandle tableHandle)
     {
+        TrinoCatalog catalog = catalog(session);
         TrinoTableHandle table = (TrinoTableHandle) tableHandle;
         Map<String, ColumnHandle> handleMap = new HashMap<>();
         for (ColumnMetadata column : table.columnMetadatas(catalog)) {
@@ -656,6 +674,7 @@ public class TrinoMetadata
             ConnectorSession session,
             SchemaTablePrefix prefix)
     {
+        TrinoCatalog catalog = catalog(session);
         requireNonNull(prefix, "prefix is null");
         List<SchemaTableName> tableNames;
         if (prefix.getTable().isPresent()) {
@@ -679,6 +698,7 @@ public class TrinoMetadata
             ColumnMetadata column,
             io.trino.spi.connector.ColumnPosition position)
     {
+        TrinoCatalog catalog = catalog(session);
         TrinoTableHandle trinoTableHandle = (TrinoTableHandle) tableHandle;
         Identifier identifier =
                 new Identifier(trinoTableHandle.getSchemaName(), trinoTableHandle.getTableName());
@@ -687,7 +707,6 @@ public class TrinoMetadata
                 SchemaChange.addColumn(
                         column.getName(), TrinoTypeUtils.toPaimonType(column.getType())));
         try {
-            catalog.initSession(session);
             catalog.alterTable(identifier, changes, false);
         }
         catch (Exception e) {
@@ -703,6 +722,7 @@ public class TrinoMetadata
             ColumnHandle source,
             String target)
     {
+        TrinoCatalog catalog = catalog(session);
         TrinoTableHandle trinoTableHandle = (TrinoTableHandle) tableHandle;
         Identifier identifier =
                 new Identifier(trinoTableHandle.getSchemaName(), trinoTableHandle.getTableName());
@@ -710,7 +730,6 @@ public class TrinoMetadata
         List<SchemaChange> changes = new ArrayList<>();
         changes.add(SchemaChange.renameColumn(trinoColumnHandle.getColumnName(), target));
         try {
-            catalog.initSession(session);
             catalog.alterTable(identifier, changes, false);
         }
         catch (Exception e) {
@@ -725,6 +744,7 @@ public class TrinoMetadata
             ConnectorTableHandle tableHandle,
             ColumnHandle column)
     {
+        TrinoCatalog catalog = catalog(session);
         TrinoTableHandle trinoTableHandle = (TrinoTableHandle) tableHandle;
         Identifier identifier =
                 new Identifier(trinoTableHandle.getSchemaName(), trinoTableHandle.getTableName());
@@ -732,7 +752,6 @@ public class TrinoMetadata
         List<SchemaChange> changes = new ArrayList<>();
         changes.add(SchemaChange.dropColumn(trinoColumnHandle.getColumnName()));
         try {
-            catalog.initSession(session);
             catalog.alterTable(identifier, changes, false);
         }
         catch (Exception e) {
@@ -747,7 +766,7 @@ public class TrinoMetadata
             ConnectorTableHandle handle,
             Constraint constraint)
     {
-        catalog.initSession(session);
+        TrinoCatalog catalog = catalog(session);
         TrinoTableHandle trinoTableHandle = (TrinoTableHandle) handle;
         Optional<TrinoFilterExtractor.TrinoFilter> extract =
                 TrinoFilterExtractor.extract(catalog, trinoTableHandle, constraint);
@@ -810,6 +829,7 @@ public class TrinoMetadata
             ConnectorTableHandle handle,
             long limit)
     {
+        TrinoCatalog catalog = catalog(session);
         TrinoTableHandle table = (TrinoTableHandle) handle;
 
         if (table.getLimit().isPresent() && table.getLimit().orElseThrow() <= limit) {

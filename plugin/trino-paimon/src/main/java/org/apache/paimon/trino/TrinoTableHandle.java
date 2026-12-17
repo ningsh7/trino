@@ -61,6 +61,7 @@ public class TrinoTableHandle
     private final OptionalLong limit;
     private final Map<String, String> dynamicOptions;
 
+    private transient TrinoCatalog tableCatalog;
     private transient Table table;
 
     public TrinoTableHandle(
@@ -147,13 +148,14 @@ public class TrinoTableHandle
         return dynamicOptions.size() > 0 ? paimonTable.copy(dynamicOptions) : paimonTable;
     }
 
-    public Table table(TrinoCatalog catalog)
+    public synchronized Table table(TrinoCatalog catalog)
     {
-        if (table != null) {
+        if (tableCatalog == catalog && table != null) {
             return table;
         }
         try {
             table = catalog.getTable(Identifier.create(schemaName, tableName)).copy(dynamicOptions);
+            tableCatalog = catalog;
         }
         catch (Catalog.TableNotExistException e) {
             throw new RuntimeException(e);

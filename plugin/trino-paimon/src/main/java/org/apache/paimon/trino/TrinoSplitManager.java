@@ -30,7 +30,6 @@ import io.trino.spi.function.table.ConnectorTableFunctionHandle;
 import org.apache.paimon.table.Table;
 import org.apache.paimon.table.source.ReadBuilder;
 import org.apache.paimon.table.source.Split;
-import org.apache.paimon.trino.catalog.TrinoCatalog;
 
 import java.util.List;
 import java.util.Set;
@@ -44,15 +43,12 @@ import static java.util.Objects.requireNonNull;
 public class TrinoSplitManager
         implements ConnectorSplitManager
 {
-    private final TrinoCatalog trinoCatalog;
+    private final TrinoMetadataFactory metadataFactory;
 
     @Inject
     public TrinoSplitManager(TrinoMetadataFactory trinoMetadataFactory)
     {
-        this.trinoCatalog =
-                requireNonNull(trinoMetadataFactory, "trinoMetadataFactory is null")
-                        .create()
-                        .catalog();
+        this.metadataFactory = requireNonNull(trinoMetadataFactory, "trinoMetadataFactory is null");
     }
 
     @Override
@@ -85,7 +81,7 @@ public class TrinoSplitManager
         // TODO dynamicFilter?
         // TODO what is constraint?
 
-        Table table = tableHandle.tableWithDynamicOptions(trinoCatalog, session);
+        Table table = metadataFactory.loadTable(tableHandle, session);
         ReadBuilder readBuilder = table.newReadBuilder();
         new TrinoFilterConverter(table.rowType())
                 .convert(tableHandle.getFilter())

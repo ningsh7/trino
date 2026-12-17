@@ -58,7 +58,6 @@ import org.apache.paimon.table.source.IndexFile;
 import org.apache.paimon.table.source.RawFile;
 import org.apache.paimon.table.source.ReadBuilder;
 import org.apache.paimon.table.source.Split;
-import org.apache.paimon.trino.catalog.TrinoCatalog;
 import org.apache.paimon.types.DataField;
 import org.apache.paimon.types.RowType;
 import org.joda.time.DateTimeZone;
@@ -86,7 +85,7 @@ public class TrinoPageSourceProvider
         implements ConnectorPageSourceProvider
 {
     private final TrinoFileSystemFactory fileSystemFactory;
-    private final TrinoCatalog trinoCatalog;
+    private final TrinoMetadataFactory metadataFactory;
 
     @Inject
     public TrinoPageSourceProvider(
@@ -94,10 +93,7 @@ public class TrinoPageSourceProvider
             TrinoMetadataFactory trinoMetadataFactory)
     {
         this.fileSystemFactory = requireNonNull(fileSystemFactory, "fileSystemFactory is null");
-        this.trinoCatalog =
-                requireNonNull(trinoMetadataFactory, "trinoMetadataFactory is null")
-                        .create()
-                        .catalog();
+        this.metadataFactory = requireNonNull(trinoMetadataFactory, "trinoMetadataFactory is null");
     }
 
     @Override
@@ -110,9 +106,8 @@ public class TrinoPageSourceProvider
             List<ColumnHandle> columns,
             DynamicFilter dynamicFilter)
     {
-        trinoCatalog.initSession(session);
         TrinoTableHandle trinoTableHandle = (TrinoTableHandle) tableHandle;
-        Table table = trinoTableHandle.tableWithDynamicOptions(trinoCatalog, session);
+        Table table = metadataFactory.loadTable(trinoTableHandle, session);
         return runWithContextClassLoader(
                 () -> {
                     Optional<TrinoColumnHandle> rowId =

@@ -40,7 +40,6 @@ import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.shade.guava30.com.google.common.collect.ImmutableList;
 import org.apache.paimon.table.Table;
 import org.apache.paimon.trino.TrinoColumnHandle;
-import org.apache.paimon.trino.TrinoMetadata;
 import org.apache.paimon.trino.TrinoMetadataFactory;
 import org.apache.paimon.trino.TrinoTableHandle;
 import org.apache.paimon.trino.TrinoTableOptionUtils;
@@ -79,7 +78,7 @@ public class TableChangesFunction
     private static final String INCREMENTAL_BETWEEN =
             TrinoTableOptionUtils.convertOptionKey(CoreOptions.INCREMENTAL_BETWEEN.key())
                     .toUpperCase(ENGLISH);
-    private final TrinoMetadata trinoMetadata;
+    private final TrinoMetadataFactory metadataFactory;
 
     @Inject
     public TableChangesFunction(TrinoMetadataFactory trinoMetadataFactory)
@@ -115,8 +114,8 @@ public class TableChangesFunction
                                 .type(VARCHAR)
                                 .build()),
                 GENERIC_TABLE);
-        this.trinoMetadata =
-                requireNonNull(trinoMetadataFactory, "trinoMetadataFactory is null").create();
+        this.metadataFactory =
+                requireNonNull(trinoMetadataFactory, "trinoMetadataFactory is null");
     }
 
     @Override
@@ -145,9 +144,7 @@ public class TableChangesFunction
         }
 
         SchemaTableName schemaTableName = new SchemaTableName(schema, table);
-        try {
-            TrinoCatalog catalog = trinoMetadata.catalog();
-            catalog.initSession(session);
+        try (TrinoCatalog catalog = metadataFactory.openCatalog(session)) {
             Table paimonTable = catalog.getTable(Identifier.create(schema, table));
             Map<String, String> options = new HashMap<>(paimonTable.options());
             if (!incrementalBetweenValue.equals(INVALID_VALUE)) {

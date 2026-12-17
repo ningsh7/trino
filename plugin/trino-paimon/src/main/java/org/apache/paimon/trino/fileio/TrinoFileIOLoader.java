@@ -39,7 +39,7 @@ public class TrinoFileIOLoader
     @Override
     public String getScheme()
     {
-        throw new UnsupportedOperationException();
+        return "trino";
     }
 
     @Override

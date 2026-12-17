@@ -34,12 +34,12 @@ import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.catalog.PropertyChange;
 import org.apache.paimon.function.Function;
 import org.apache.paimon.function.FunctionChange;
+import org.apache.paimon.options.CatalogOptions;
 import org.apache.paimon.options.Options;
 import org.apache.paimon.partition.Partition;
 import org.apache.paimon.partition.PartitionStatistics;
 import org.apache.paimon.schema.Schema;
 import org.apache.paimon.schema.SchemaChange;
-import org.apache.paimon.security.SecurityContext;
 import org.apache.paimon.table.Instant;
 import org.apache.paimon.table.Table;
 import org.apache.paimon.table.TableSnapshot;
@@ -50,61 +50,27 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/**
- * Trino catalog, use it after set session.
- */
+/** A catalog bound to one query and execution identity. */
 public class TrinoCatalog
         implements Catalog
 {
-    private final Options options;
-
-    private final Configuration configuration;
-
-    private final TrinoFileSystemFactory trinoFileSystemFactory;
-
-    private Catalog current;
-
-    private volatile boolean inited;
+    private final Catalog current;
 
     public TrinoCatalog(
             Options options,
             Configuration configuration,
-            TrinoFileSystemFactory trinoFileSystemFactory)
+            TrinoFileSystemFactory fileSystemFactory,
+            ConnectorSession session)
     {
-        this.options = options;
-        this.configuration = configuration;
-        this.trinoFileSystemFactory = trinoFileSystemFactory;
-    }
-
-    public void initSession(ConnectorSession connectorSession)
-    {
-        if (!inited) {
-            synchronized (this) {
-                if (!inited) {
-                    current =
-                            ClassLoaderUtils.runWithContextClassLoader(
-                                    () -> {
-                                        TrinoFileSystem trinoFileSystem =
-                                                trinoFileSystemFactory.create(connectorSession);
-                                        CatalogContext catalogContext =
-                                                CatalogContext.create(
-                                                        options,
-                                                        configuration,
-                                                        new TrinoFileIOLoader(trinoFileSystem),
-                                                        null);
-                                        try {
-                                            SecurityContext.install(catalogContext);
-                                        }
-                                        catch (Exception e) {
-                                            throw new RuntimeException(e);
-                                        }
-                                        return CatalogFactory.createCatalog(catalogContext);
-                                    },
-                                    this.getClass().getClassLoader());
-                    inited = true;
-                }
-            }
-        }
+        current = ClassLoaderUtils.runWithContextClassLoader(() -> {
+            TrinoFileSystem fileSystem = fileSystemFactory.create(session);
+            Options sessionOptions = new Options(options.toMap());
+            // A cached FileIO would retain the previous query's HDFS identity and audit context.
+            sessionOptions.set(CatalogOptions.FILE_IO_ALLOW_CACHE, false);
+            CatalogContext context = CatalogContext.create(
+                    sessionOptions, configuration, new TrinoFileIOLoader(fileSystem), null);
+            return CatalogFactory.createCatalog(context);
+        }, getClass().getClassLoader());
     }
 
     @Override
@@ -402,11 +368,14 @@ public class TrinoCatalog
         return current.catalogLoader();
     }
 
+    @Override
     public void close()
-            throws Exception
     {
-        if (current != null) {
+        try {
             current.close();
+        }
+        catch (Exception e) {
+            throw new RuntimeException(e);
         }
     }
 
