@@ -46,9 +46,15 @@ class TestDorisRemoteOperationAudit
             throws Exception
     {
         List<String> requests = new CopyOnWriteArrayList<>();
-        HttpServer failed = server(503, "unavailable", requests);
-        HttpServer successful = server(200, "{\"status\":200,\"opaqued_query_plan\":\"plan\",\"partitions\":{}}", requests);
+        HttpServer first = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        HttpServer second = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         try {
+            // The planner sorts FE URIs by port for identical hosts. Bind the failure to the lower port.
+            boolean firstIsLower = first.getAddress().getPort() < second.getAddress().getPort();
+            HttpServer failed = firstIsLower ? first : second;
+            HttpServer successful = firstIsLower ? second : first;
+            startServer(failed, 503, "unavailable", requests);
+            startServer(successful, 200, "{\"status\":200,\"opaqued_query_plan\":\"plan\",\"partitions\":{}}", requests);
             List<RemoteOperationAuditEvent> events = new ArrayList<>();
             DorisConfig config = new DorisConfig()
                     .setFenodes("127.0.0.1:" + failed.getAddress().getPort() + ",127.0.0.1:" + successful.getAddress().getPort())
@@ -75,8 +81,8 @@ class TestDorisRemoteOperationAudit
             });
         }
         finally {
-            failed.stop(0);
-            successful.stop(0);
+            first.stop(0);
+            second.stop(0);
         }
     }
 
@@ -129,10 +135,8 @@ class TestDorisRemoteOperationAudit
                 "worker");
     }
 
-    private static HttpServer server(int status, String body, List<String> requests)
-            throws Exception
+    private static void startServer(HttpServer server, int status, String body, List<String> requests)
     {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             try (exchange) {
                 requests.add(new String(exchange.getRequestBody().readAllBytes(), UTF_8));
@@ -142,6 +146,5 @@ class TestDorisRemoteOperationAudit
             }
         });
         server.start();
-        return server;
     }
 }
