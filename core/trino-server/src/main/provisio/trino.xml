@@ -253,6 +253,15 @@
         </artifact>
     </artifactSet>
 
+    <artifactSet to="plugin/paimon">
+        <artifact id="${project.groupId}:trino-paimon:zip:${project.version}">
+            <unpack />
+        </artifact>
+        <artifact id="${project.groupId}:trino-hdfs:zip:${project.version}">
+            <unpack useRoot="true" />
+        </artifact>
+    </artifactSet>
+
     <artifactSet to="plugin/pinot">
         <artifact id="${project.groupId}:trino-pinot:zip:${project.version}">
             <unpack />

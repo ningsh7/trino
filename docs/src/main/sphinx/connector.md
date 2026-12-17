@@ -36,6 +36,7 @@ MySQL           <connector/mysql>
 XCloud          <connector/xcloud>
 OpenSearch      <connector/opensearch>
 Oracle          <connector/oracle>
+Paimon          <connector/paimon>
 Pinot           <connector/pinot>
 PostgreSQL      <connector/postgresql>
 Prometheus      <connector/prometheus>
