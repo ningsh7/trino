@@ -34,6 +34,7 @@ import static io.trino.spi.type.DecimalType.createDecimalType;
 import static io.trino.spi.type.Decimals.MAX_PRECISION;
 import static io.trino.spi.type.DoubleType.DOUBLE;
 import static io.trino.spi.type.IntegerType.INTEGER;
+import static io.trino.spi.type.NumberType.NUMBER;
 import static io.trino.spi.type.RealType.REAL;
 import static io.trino.spi.type.SmallintType.SMALLINT;
 import static io.trino.spi.type.TimestampType.createTimestampType;
@@ -72,6 +73,7 @@ public class DorisTypeMapper
                 // VARCHAR is the safe default because Doris LARGEINT can exceed Trino DECIMAL(38, 0).
                 case VARCHAR -> createUnboundedVarcharType();
                 case DECIMAL -> createDecimalType(MAX_PRECISION);
+                case NUMBER -> NUMBER;
             };
             case "DECIMAL", "DECIMALV2", "DECIMALV3", "DECIMAL_V3", "DECIMAL32", "DECIMAL64", "DECIMAL128I", "DECIMAL128", "DECIMAL256" -> toDecimalType(column);
             case "FLOAT" -> REAL;

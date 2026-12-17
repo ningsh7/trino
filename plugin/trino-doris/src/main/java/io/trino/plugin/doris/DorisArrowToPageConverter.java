@@ -25,6 +25,7 @@ import io.trino.spi.type.Decimals;
 import io.trino.spi.type.Int128;
 import io.trino.spi.type.SqlTimestamp;
 import io.trino.spi.type.TimestampType;
+import io.trino.spi.type.TrinoNumber;
 import io.trino.spi.type.Type;
 import org.apache.arrow.vector.BigIntVector;
 import org.apache.arrow.vector.BitVector;
@@ -83,9 +84,12 @@ public class DorisArrowToPageConverter
     private static final long MAX_MILLIS_MAGNITUDE = 10_000_000_000_000L;
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ISO_LOCAL_DATE;
     private static final DateTimeFormatter TIMESTAMP_FORMATTER = new DateTimeFormatterBuilder()
-            .appendPattern("uuuu-MM-dd HH:mm:ss")
+            .appendPattern("uuuu-MM-dd HH:mm")
+            .optionalStart()
+            .appendPattern(":ss")
             .optionalStart()
             .appendFraction(ChronoField.NANO_OF_SECOND, 1, 9, true)
+            .optionalEnd()
             .optionalEnd()
             .toFormatter();
 
@@ -137,6 +141,9 @@ public class DorisArrowToPageConverter
                 }
                 else if (javaType == Slice.class) {
                     writeSliceValue(output, type, vector, index);
+                }
+                else if (javaType == TrinoNumber.class) {
+                    type.writeObject(output, TrinoNumber.from(readDecimalValue(vector, index)));
                 }
                 else if (javaType == Int128.class) {
                     writeLongDecimal(output, (DecimalType) type, vector, index);

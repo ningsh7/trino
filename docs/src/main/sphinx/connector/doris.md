@@ -13,14 +13,14 @@ analytical reads.
 To connect to Doris, you need:
 
 - A Doris cluster with FE query planning and Arrow Flight SQL enabled.
-- Network access from the Trino coordinator and workers to Doris FE HTTP,
+- Network access from the Trino coordinator and workers to Doris FE HTTP or HTTPS,
   JDBC, and Flight SQL endpoints.
 - Doris credentials with permission to read metadata and query data.
 
 ## Remote operation auditing
 
 Use [remote operation auditing](/admin/remote-operation-audit) to correlate
-Doris JDBC metadata access, FE HTTP planning, and Flight SQL execution with
+Doris JDBC metadata access, FE HTTP or HTTPS planning, and Flight SQL execution with
 the original Trino user and query. Configure `remote-operation-audit.enabled=true`
 in the catalog to enable structured JSON events on the Trino nodes.
 
@@ -28,7 +28,7 @@ in the catalog to enable structured JSON events on the Trino nodes.
 
 The connector uses three Doris interfaces:
 
-- Doris FE HTTP endpoints from `doris.fenodes` for split planning.
+- Doris FE HTTP or HTTPS endpoints from `doris.fenodes` for split planning.
 - Doris FE JDBC from `doris.jdbc-url` for metadata lookup and, when needed,
   Arrow Flight SQL port discovery.
 - Doris Arrow Flight SQL for table reads.
@@ -60,8 +60,8 @@ The configuration properties are:
   - Description
 * - `doris.fenodes`
   - Yes
-  - Comma-separated list of Doris FE `host:port` endpoints used for FE query
-    planning requests.
+  - Comma-separated FE addresses for split planning. Use `https://host:port`
+    for HTTPS. Both `host:port` and `http://host:port` use HTTP.
 * - `doris.jdbc-url`
   - Yes
   - Doris FE JDBC URL used for metadata access and Flight SQL port discovery.
@@ -78,7 +78,7 @@ The configuration properties are:
     automatic discovery from `SHOW FRONTENDS`.
 * - `doris.largeint-mapping`
   - No
-  - Mapping for Doris `LARGEINT`. Valid values are `VARCHAR` and `DECIMAL`.
+  - Mapping for Doris `LARGEINT`. Valid values are `VARCHAR`, `DECIMAL`, and `NUMBER`.
     The default is `VARCHAR`.
 * - `doris.max-splits-per-query`
   - No
@@ -99,12 +99,31 @@ The configuration properties are:
   - Flight SQL connection idle timeout in seconds. The default is `300` (5 minutes).
 :::
 
+To protect FE planning requests and their Basic authentication credentials,
+configure every FE address with HTTPS and ensure the JVM trusts the FE
+certificates. For example, set the following catalog property.
+
+```properties
+doris.fenodes=https://fe1.example.net:8443,https://fe2.example.net:8443
+```
+
+The scheme applies only to FE planning requests. JDBC and Arrow Flight SQL
+use separate connections.
+
 If Flight SQL auto-discovery is not available in your Doris deployment, set
 `doris.flight-sql-port` explicitly.
 
 If you create multiple catalog properties files, Trino creates one Doris
 catalog for each file. The catalog name is the filename without the
 `.properties` suffix.
+
+## Flight SQL troubleshooting
+
+Flight SQL errors include the underlying cause when available. For connection
+errors, inspect the ports reported by `SHOW FRONTENDS` and `SHOW BACKENDS`.
+The FE can return backend (BE) addresses to the client. Verify that each BE
+has `arrow_flight_sql_port` enabled and that the Trino nodes can reach the
+advertised addresses.
 
 ## Metadata behavior
 
@@ -156,9 +175,9 @@ The connector supports Doris-to-Trino type mapping.
   - `DECIMAL(20, 0)`
   -
 * - `LARGEINT`
-  - `VARCHAR` or `DECIMAL(38, 0)`
-  - Controlled by `doris.largeint-mapping`. `VARCHAR` is the default to avoid
-    truncating 128-bit values.
+  - `VARCHAR`, `DECIMAL(38, 0)`, or `NUMBER`
+  - Set `doris.largeint-mapping=NUMBER` to read the full signed 128-bit range
+    as numbers. Values with 39 digits exceed the precision of `DECIMAL(38, 0)`.
 * - `DECIMAL`, `DECIMALV2`, `DECIMALV3`, `DECIMAL32`, `DECIMAL64`,
     `DECIMAL128`, `DECIMAL128I`, `DECIMAL256`
   - `DECIMAL(p, s)` or `VARCHAR`

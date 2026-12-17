@@ -52,6 +52,7 @@ import static io.trino.spi.type.CharType.createCharType;
 import static io.trino.spi.type.DateType.DATE;
 import static io.trino.spi.type.DecimalType.createDecimalType;
 import static io.trino.spi.type.DoubleType.DOUBLE;
+import static io.trino.spi.type.NumberType.NUMBER;
 import static io.trino.spi.type.RealType.REAL;
 import static io.trino.spi.type.SmallintType.SMALLINT;
 import static io.trino.spi.type.TimestampType.createTimestampType;
@@ -408,6 +409,36 @@ final class TestDorisArrowToPageConverter
 
             assertThat(secondsTimestamp.getObjectValue(page.getBlock(0), 0).toString()).isEqualTo("2024-07-25 10:02:23");
             assertThat(millisTimestamp.getObjectValue(page.getBlock(1), 0).toString()).isEqualTo("2024-07-25 10:02:23.586");
+        }
+    }
+
+    @Test
+    void testNumberAndMinutePrecisionTimestamp()
+    {
+        TimestampType timestamp = createTimestampType(6);
+        List<DorisColumnHandle> columns = List.of(
+                new DorisColumnHandle("id", NUMBER, 0),
+                new DorisColumnHandle("created_at", timestamp, 1));
+        try (RootAllocator allocator = new RootAllocator(Long.MAX_VALUE);
+                FixedSizeBinaryVector id = new FixedSizeBinaryVector("id", allocator, 16);
+                VarCharVector createdAt = new VarCharVector("created_at", allocator);
+                VectorSchemaRoot root = new VectorSchemaRoot(List.of(id, createdAt))) {
+            root.allocateNew();
+            BigInteger limit = BigInteger.ONE.shiftLeft(127);
+            id.setSafe(0, toLittleEndianLargeint(limit.negate()));
+            id.setSafe(1, toLittleEndianLargeint(limit.subtract(BigInteger.ONE)));
+            id.setNull(2);
+            createdAt.setSafe(0, "2026-12-17 10:30".getBytes(UTF_8));
+            createdAt.setSafe(1, "2026-12-17T10:31".getBytes(UTF_8));
+            createdAt.setNull(2);
+            root.setRowCount(3);
+
+            Page page = convert(columns, root);
+            assertThat(NUMBER.getObjectValue(page.getBlock(0), 0).toString()).isEqualTo(limit.negate().toString());
+            assertThat(NUMBER.getObjectValue(page.getBlock(0), 1).toString()).isEqualTo(limit.subtract(BigInteger.ONE).toString());
+            assertThat(page.getBlock(0).isNull(2)).isTrue();
+            assertThat(timestamp.getObjectValue(page.getBlock(1), 0).toString()).isEqualTo("2026-12-17 10:30:00.000000");
+            assertThat(timestamp.getObjectValue(page.getBlock(1), 1).toString()).isEqualTo("2026-12-17 10:31:00.000000");
         }
     }
 

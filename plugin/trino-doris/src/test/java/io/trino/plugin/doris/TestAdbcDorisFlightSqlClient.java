@@ -38,6 +38,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 final class TestAdbcDorisFlightSqlClient
 {
     @Test
+    void testFailureDetails()
+    {
+        assertThat(AdbcDorisFlightSqlClient.describeFailure(new RuntimeException("Flight failed", new RuntimeException("Connection refused"))))
+                .isEqualTo("Flight failed: Connection refused");
+        assertThat(AdbcDorisFlightSqlClient.describeFailure(new RuntimeException("Flight failed", new RuntimeException("password=secret"))))
+                .doesNotContain("secret");
+        assertThat(AdbcDorisFlightSqlClient.describeFailure(new RuntimeException("timeout", new RuntimeException("timeout"))))
+                .isEqualTo("timeout");
+    }
+
+    @Test
     void testPooledConnectionDoesNotRetainPreviousQueryContext()
     {
         TestingFlightSqlStreamOpenerFactory factory = new TestingFlightSqlStreamOpenerFactory();

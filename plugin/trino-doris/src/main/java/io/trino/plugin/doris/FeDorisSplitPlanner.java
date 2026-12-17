@@ -53,8 +53,8 @@ public class FeDorisSplitPlanner
     private final String basicAuthHeader;
     private final RemoteOperationAuditor auditor;
 
-    private volatile List<String> cachedFeEndpoints;
-    private volatile String preferredFeEndpoint;
+    private volatile List<URI> cachedFeEndpoints;
+    private volatile URI preferredFeEndpoint;
 
     public FeDorisSplitPlanner(DorisConfig config, DorisQueryBuilder queryBuilder)
     {
@@ -187,11 +187,8 @@ public class FeDorisSplitPlanner
     private DorisQueryPlanResponse fetchQueryPlan(DorisTableHandle tableHandle, String sql, RemoteOperationAuditContext context)
     {
         List<String> failures = new ArrayList<>();
-        for (String feEndpoint : prioritizedFeEndpoints()) {
-            URI uri = URI.create("http://%s/api/%s/%s/_query_plan".formatted(
-                    feEndpoint,
-                    tableHandle.remoteSchemaName(),
-                    tableHandle.remoteTableName()));
+        for (URI feEndpoint : prioritizedFeEndpoints()) {
+            URI uri = DorisFeEndpoints.queryPlanUri(feEndpoint, tableHandle.remoteSchemaName(), tableHandle.remoteTableName());
             HttpRequest request = HttpRequest.newBuilder(uri)
                     .header("Authorization", basicAuthHeader)
                     .header("Content-Type", "application/json; charset=UTF-8")
@@ -242,22 +239,22 @@ public class FeDorisSplitPlanner
         throw new TrinoException(GENERIC_INTERNAL_ERROR, "Failed to fetch Doris query plan from FE nodes: " + failures);
     }
 
-    private List<String> prioritizedFeEndpoints()
+    private List<URI> prioritizedFeEndpoints()
     {
-        List<String> endpoints = cachedFeEndpoints;
+        List<URI> endpoints = cachedFeEndpoints;
         if (endpoints == null) {
             endpoints = DorisFeEndpoints.getHttpEndpoints(config);
             cachedFeEndpoints = endpoints;
         }
 
-        String preferred = preferredFeEndpoint;
+        URI preferred = preferredFeEndpoint;
         if (preferred == null || !endpoints.contains(preferred)) {
             return endpoints;
         }
 
-        ImmutableList.Builder<String> prioritized = ImmutableList.builderWithExpectedSize(endpoints.size());
+        ImmutableList.Builder<URI> prioritized = ImmutableList.builderWithExpectedSize(endpoints.size());
         prioritized.add(preferred);
-        for (String endpoint : endpoints) {
+        for (URI endpoint : endpoints) {
             if (!endpoint.equals(preferred)) {
                 prioritized.add(endpoint);
             }

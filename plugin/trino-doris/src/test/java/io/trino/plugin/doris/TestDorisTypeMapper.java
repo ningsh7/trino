@@ -24,6 +24,7 @@ import static io.trino.spi.type.CharType.createCharType;
 import static io.trino.spi.type.DateType.DATE;
 import static io.trino.spi.type.DecimalType.createDecimalType;
 import static io.trino.spi.type.IntegerType.INTEGER;
+import static io.trino.spi.type.NumberType.NUMBER;
 import static io.trino.spi.type.TimestampType.createTimestampType;
 import static io.trino.spi.type.TinyintType.TINYINT;
 import static io.trino.spi.type.VarcharType.createUnboundedVarcharType;
@@ -61,6 +62,8 @@ final class TestDorisTypeMapper
         assertThat(defaultMapper.toTrinoType(column("amount_v2", "decimalv2", 18, 6, 3))).isEqualTo(createDecimalType(18, 6));
         assertThat(defaultMapper.toTrinoType(column("oversized_amount", "decimal256", 76, 18, 4))).isEqualTo(createUnboundedVarcharType());
         assertThat(defaultMapper.toTrinoType(column("order_key", "largeint", 39, 0, 5))).isEqualTo(createUnboundedVarcharType());
+        DorisTypeMapper numberMapper = new DorisTypeMapper(new DorisConfig().setLargeintMapping(DorisLargeintMapping.NUMBER));
+        assertThat(numberMapper.toTrinoType(column("order_key", "largeint", 39, 0, 5))).isEqualTo(NUMBER);
         assertThat(decimalLargeintMapper.toTrinoType(column("order_key", "largeint", 39, 0, 5))).isEqualTo(createDecimalType(38));
     }
 

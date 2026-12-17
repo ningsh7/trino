@@ -15,6 +15,7 @@ package io.trino.plugin.doris;
 
 import com.google.inject.Inject;
 import io.airlift.units.Duration;
+import io.trino.plugin.base.audit.RemoteOperationAuditConfig.StatementMode;
 import io.trino.plugin.base.audit.RemoteOperationAuditContext;
 import io.trino.plugin.base.audit.RemoteOperationAuditEvent.Operation;
 import io.trino.plugin.base.audit.RemoteOperationAuditEvent.Protocol;
@@ -22,6 +23,7 @@ import io.trino.plugin.base.audit.RemoteOperationAuditEvent.StatementKind;
 import io.trino.plugin.base.audit.RemoteOperationAuditScope;
 import io.trino.plugin.base.audit.RemoteOperationAuditTarget;
 import io.trino.plugin.base.audit.RemoteOperationAuditor;
+import io.trino.plugin.base.audit.RemoteStatementSanitizer;
 import io.trino.spi.TrinoException;
 import io.trino.spi.connector.ConnectorSession;
 import jakarta.annotation.PreDestroy;
@@ -49,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
+import static com.google.common.base.Throwables.getRootCause;
 import static io.trino.spi.StandardErrorCode.GENERIC_INTERNAL_ERROR;
 import static java.util.Objects.requireNonNull;
 
@@ -160,11 +163,25 @@ public class AdbcDorisFlightSqlClient
                 return result;
             }
             catch (RuntimeException e) {
-                failures.add("%s:%s -> %s".formatted(feHost, flightSqlPort, e.getMessage()));
+                failures.add("%s:%s -> %s".formatted(feHost, flightSqlPort, describeFailure(e)));
             }
         }
 
         throw new TrinoException(GENERIC_INTERNAL_ERROR, "Failed to open Doris Flight SQL stream: " + failures);
+    }
+
+    static String describeFailure(Throwable failure)
+    {
+        Throwable root = getRootCause(failure);
+        String message = failure.getMessage();
+        String detail = root.getMessage();
+        if (detail == null || detail.isBlank()) {
+            detail = root.getClass().getSimpleName();
+        }
+        if (message != null && !message.isBlank()) {
+            detail = message.contains(detail) ? message : message + ": " + detail;
+        }
+        return RemoteStatementSanitizer.statement(detail, StatementMode.TEMPLATE, 1024);
     }
 
     private List<String> prioritizedFeHosts()
@@ -692,7 +709,7 @@ public class AdbcDorisFlightSqlClient
                 return reader.loadNextBatch();
             }
             catch (Exception e) {
-                throw new TrinoException(GENERIC_INTERNAL_ERROR, "Failed to load Doris Flight SQL batch", e);
+                throw new TrinoException(GENERIC_INTERNAL_ERROR, "Failed to load Doris Flight SQL batch: " + describeFailure(e), e);
             }
         }
 
@@ -703,7 +720,7 @@ public class AdbcDorisFlightSqlClient
                 return reader.getVectorSchemaRoot();
             }
             catch (Exception e) {
-                throw new TrinoException(GENERIC_INTERNAL_ERROR, "Failed to access Doris Flight SQL batch schema root", e);
+                throw new TrinoException(GENERIC_INTERNAL_ERROR, "Failed to access Doris Flight SQL batch schema root: " + describeFailure(e), e);
             }
         }
 
