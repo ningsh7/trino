@@ -30,6 +30,7 @@ Lakehouse       <connector/lakehouse>
 Lance           <connector/lance>
 Loki            <connector/loki>
 MariaDB         <connector/mariadb>
+MaxCompute      <connector/maxcompute>
 Memory          <connector/memory>
 MongoDB         <connector/mongodb>
 MySQL           <connector/mysql>

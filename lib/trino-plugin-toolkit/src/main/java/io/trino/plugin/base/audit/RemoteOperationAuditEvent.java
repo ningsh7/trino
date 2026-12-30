@@ -55,7 +55,7 @@ public record RemoteOperationAuditEvent(
 
     public enum Protocol
     {
-        JDBC, DORIS_FE_HTTP, DORIS_FLIGHT_SQL
+        JDBC, DORIS_FE_HTTP, DORIS_FLIGHT_SQL, MAXCOMPUTE_SERVICE, MAXCOMPUTE_TUNNEL
     }
 
     public enum Operation
