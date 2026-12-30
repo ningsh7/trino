@@ -34,6 +34,7 @@ import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.catalog.PropertyChange;
 import org.apache.paimon.function.Function;
 import org.apache.paimon.function.FunctionChange;
+import org.apache.paimon.options.CatalogOptions;
 import org.apache.paimon.options.Options;
 import org.apache.paimon.partition.Partition;
 import org.apache.paimon.partition.PartitionStatistics;
@@ -86,9 +87,16 @@ public class TrinoCatalog
                                     () -> {
                                         TrinoFileSystem trinoFileSystem =
                                                 trinoFileSystemFactory.create(connectorSession);
+                                        Options sessionOptions = new Options(options.toMap());
+                                        // The bundled Hive client's RANDOM policy casts Object[] to URI[] on modern Java.
+                                        if ("hive".equalsIgnoreCase(sessionOptions.get(CatalogOptions.METASTORE)) &&
+                                                !sessionOptions.containsKey("metastore.thrift.uri.selection") &&
+                                                !sessionOptions.containsKey("hive.metastore.uri.selection")) {
+                                            sessionOptions.set("metastore.thrift.uri.selection", "SEQUENTIAL");
+                                        }
                                         CatalogContext catalogContext =
                                                 CatalogContext.create(
-                                                        options,
+                                                        sessionOptions,
                                                         configuration,
                                                         new TrinoFileIOLoader(trinoFileSystem),
                                                         null);
