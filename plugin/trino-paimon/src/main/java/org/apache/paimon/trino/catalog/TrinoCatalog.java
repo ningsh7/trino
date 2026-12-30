@@ -67,6 +67,12 @@ public class TrinoCatalog
             Options sessionOptions = new Options(options.toMap());
             // A cached FileIO would retain the previous query's HDFS identity and audit context.
             sessionOptions.set(CatalogOptions.FILE_IO_ALLOW_CACHE, false);
+            // The bundled Hive client's RANDOM policy casts Object[] to URI[] on modern Java.
+            if ("hive".equalsIgnoreCase(sessionOptions.get(CatalogOptions.METASTORE)) &&
+                    !sessionOptions.containsKey("metastore.thrift.uri.selection") &&
+                    !sessionOptions.containsKey("hive.metastore.uri.selection")) {
+                sessionOptions.set("metastore.thrift.uri.selection", "SEQUENTIAL");
+            }
             CatalogContext context = CatalogContext.create(
                     sessionOptions, configuration, new TrinoFileIOLoader(fileSystem), null);
             return CatalogFactory.createCatalog(context);
